@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
@@ -22,14 +23,16 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from octopy.aio import AsyncKrakenGraphQLClient
 from octopy.exceptions import OctopyException
 
+from .accounts import accounts_unique_id, async_entry_sharing_accounts, entry_accounts
 from .const import (
     AUTH_OPTIONS,
+    AUTH_TYPE_APIKEY,
+    AUTH_TYPE_CREDENTIALS,
     CONF_APIKEY,
     CONF_AUTH_TYPE,
     CONF_EMAIL,
     CONF_PASSWORD,
     DOMAIN,
-    LEGACY_AUTH_TYPES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,21 +41,23 @@ _LOGGER = logging.getLogger(__name__)
 COUNTRY = "ES"
 
 
-async def _credentials_valid(hass, email, password, apikey) -> bool:
-    """Return True if a Kraken login succeeds with the given credentials."""
-    session = async_get_clientsession(hass)
-    try:
-        await AsyncKrakenGraphQLClient.login(
-            country=COUNTRY,
-            api_key=apikey or None,
-            email=email or None,
-            password=password or None,
-            session=session,
-        )
-        return True
-    except OctopyException as err:
-        _LOGGER.debug("Credential validation failed: %s", err)
-        return False
+async def _async_account_numbers(
+    hass: HomeAssistant, data: Mapping[str, Any]
+) -> list[str]:
+    """Sign in with the details in ``data``; return the account numbers they see.
+
+    Raises OctopyException when the sign-in or the request for the accounts
+    fails.
+    """
+    client = await AsyncKrakenGraphQLClient.login(
+        country=COUNTRY,
+        api_key=data.get(CONF_APIKEY) or None,
+        email=data.get(CONF_EMAIL) or None,
+        password=data.get(CONF_PASSWORD) or None,
+        session=async_get_clientsession(hass),
+    )
+    return await client.account_numbers()
+
 
 AUTH_SELECTOR = SelectSelector(
     SelectSelectorConfig(
@@ -65,192 +70,149 @@ AUTH_SELECTOR = SelectSelector(
 API_KEY_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD))
 EMAIL_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.EMAIL))
 PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD))
-AUTH_TYPE_CREDENTIALS = AUTH_OPTIONS[0]
-AUTH_TYPE_APIKEY = AUTH_OPTIONS[1]
 
 
-def _normalize_auth_type(value: str | None) -> str:
-    """Return a current selector value for a stored sign-in method.
-
-    Entries created by earlier releases store "username/password" or "apikey".
-    The stored value is only used to preselect the method, so it is mapped
-    here instead of being migrated.
-    """
-    value = LEGACY_AUTH_TYPES.get(value, value)
-    return value if value in AUTH_OPTIONS else AUTH_TYPE_CREDENTIALS
+# The forms. A schema's defaults and suggested values are sent to the browser,
+# so none of them is ever an API key or a password, stored or just typed. The
+# email is the only thing filled in.
 
 
 def _auth_schema(default: str | None = None) -> vol.Schema:
-    value = _normalize_auth_type(default)
+    value = default if default in AUTH_OPTIONS else AUTH_TYPE_CREDENTIALS
     return vol.Schema({vol.Required(CONF_AUTH_TYPE, default=value): AUTH_SELECTOR})
 
 
-def _api_key_schema(default: str | None = None) -> vol.Schema:
-    key = vol.Required(CONF_APIKEY, default=default) if default is not None else vol.Required(CONF_APIKEY)
-    return vol.Schema({key: API_KEY_SELECTOR})
+def _api_key_schema() -> vol.Schema:
+    return vol.Schema({vol.Required(CONF_APIKEY): API_KEY_SELECTOR})
 
 
-def _credentials_schema(
-    email_default: str | None = None, password_default: str | None = None
-) -> vol.Schema:
+def _credentials_schema(email: str | None = None) -> vol.Schema:
     email_key = (
-        vol.Required(CONF_EMAIL, default=email_default)
-        if email_default is not None
+        vol.Required(CONF_EMAIL, description={"suggested_value": email})
+        if email
         else vol.Required(CONF_EMAIL)
     )
-    password_key = (
-        vol.Required(CONF_PASSWORD, default=password_default)
-        if password_default is not None
-        else vol.Required(CONF_PASSWORD)
+    return vol.Schema(
+        {email_key: EMAIL_SELECTOR, vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR}
     )
-    return vol.Schema({email_key: EMAIL_SELECTOR, password_key: PASSWORD_SELECTOR})
-
-
-class PlaceholderHub:
-    def __init__(self, email: str, password: str) -> None:
-        """Initialize."""
-        self.email = email
-        self.password = password
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    VERSION = 1
+    """Sign in to a new account, or change the sign-in of a configured one.
+
+    Both start by asking for the sign-in method ("user" for a new account,
+    "reconfigure" for a configured one) and share the step that follows,
+    "apikey" or "credentials".
+    """
+
+    VERSION = 2
 
     def __init__(self) -> None:
-        self._auth_type: str | None = None
-        self._cached_data: dict[str, Any] = {}
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry):
-        return OptionFlowHandler(config_entry)
+        # The email to fill in on the credentials form: the stored one when
+        # reconfiguring, then the one last typed.
+        self._email: str | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
+        """Ask how to sign in to a new account."""
+        return await self._async_step_auth_type("user", user_input)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask how to sign in to a configured account from now on."""
+        entry = self._get_reconfigure_entry()
         if user_input is None:
-            auth_default = self._cached_data.get(CONF_AUTH_TYPE)
-            return self.async_show_form(step_id="user", data_schema=_auth_schema(auth_default))
+            self._email = entry.data.get(CONF_EMAIL)
+        return await self._async_step_auth_type(
+            "reconfigure", user_input, entry.data.get(CONF_AUTH_TYPE)
+        )
 
-        self._auth_type = user_input[CONF_AUTH_TYPE]
-        self._cached_data[CONF_AUTH_TYPE] = self._auth_type
-
-        if self._auth_type == AUTH_TYPE_APIKEY:
+    async def _async_step_auth_type(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None,
+        default: str | None = None,
+    ) -> ConfigFlowResult:
+        if user_input is None:
+            return self.async_show_form(
+                step_id=step_id, data_schema=_auth_schema(default)
+            )
+        if user_input[CONF_AUTH_TYPE] == AUTH_TYPE_APIKEY:
             return await self.async_step_apikey()
         return await self.async_step_credentials()
 
-    async def async_step_apikey(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        default_key = self._cached_data.get(CONF_APIKEY)
-        schema = _api_key_schema(default_key)
+    async def async_step_apikey(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for an API key and sign in with it."""
+        return await self._async_step_sign_in("apikey", AUTH_TYPE_APIKEY, user_input)
 
-        if user_input is None:
-            return self.async_show_form(step_id="apikey", data_schema=schema)
-
-        apikey = user_input[CONF_APIKEY]
-        self._cached_data[CONF_APIKEY] = apikey
-        self._cached_data.setdefault(CONF_EMAIL, None)
-        self._cached_data.setdefault(CONF_PASSWORD, None)
-        return await self._validate_and_create_entry(schema, "apikey")
-
-    async def async_step_credentials(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        email_default = self._cached_data.get(CONF_EMAIL)
-        password_default = self._cached_data.get(CONF_PASSWORD)
-        schema = _credentials_schema(email_default, password_default)
-
-        if user_input is None:
-            return self.async_show_form(step_id="credentials", data_schema=schema)
-
-        self._cached_data[CONF_EMAIL] = user_input[CONF_EMAIL]
-        self._cached_data[CONF_PASSWORD] = user_input[CONF_PASSWORD]
-        self._cached_data[CONF_APIKEY] = None
-        return await self._validate_and_create_entry(schema, "credentials")
-
-    async def _validate_and_create_entry(self, schema: vol.Schema, step_id: str) -> FlowResult:
-        auth_type = self._cached_data.get(CONF_AUTH_TYPE, AUTH_TYPE_CREDENTIALS)
-        email = self._cached_data.get(CONF_EMAIL)
-        password = self._cached_data.get(CONF_PASSWORD)
-        apikey = self._cached_data.get(CONF_APIKEY)
-
-        if await _credentials_valid(self.hass, email, password, apikey):
-            data = {
-                CONF_AUTH_TYPE: auth_type,
-                CONF_EMAIL: email,
-                CONF_PASSWORD: password,
-                CONF_APIKEY: apikey,
-            }
-            return self.async_create_entry(data=data, title="Octopus Spain")
-
-        return self.async_show_form(
-            step_id=step_id,
-            data_schema=schema,
-            errors={"base": "invalid_auth"},
+    async def async_step_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for an email and password and sign in with them."""
+        return await self._async_step_sign_in(
+            "credentials", AUTH_TYPE_CREDENTIALS, user_input
         )
 
-
-class OptionFlowHandler(config_entries.OptionsFlow):
-    def __init__(self, config_entry):
-        base = {**config_entry.data, **dict(config_entry.options)}
-        self._cached_data: dict[str, Any] = {
-            CONF_AUTH_TYPE: _normalize_auth_type(base.get(CONF_AUTH_TYPE)),
-            CONF_EMAIL: base.get(CONF_EMAIL),
-            CONF_PASSWORD: base.get(CONF_PASSWORD),
-            CONF_APIKEY: base.get(CONF_APIKEY),
-        }
-
-    async def async_step_init(self, user_input=None):
-        auth_default = self._cached_data.get(CONF_AUTH_TYPE)
-        schema = _auth_schema(auth_default)
-        if user_input is None:
-            return self.async_show_form(step_id="init", data_schema=schema)
-
-        auth_type = user_input[CONF_AUTH_TYPE]
-        self._cached_data[CONF_AUTH_TYPE] = auth_type
-
-        if auth_type == AUTH_TYPE_APIKEY:
-            return await self.async_step_apikey()
-        return await self.async_step_credentials()
-
-    async def async_step_apikey(self, user_input=None):
-        default_key = self._cached_data.get(CONF_APIKEY)
-        schema = _api_key_schema(default_key)
-        if user_input is None:
-            return self.async_show_form(step_id="apikey", data_schema=schema)
-
-        self._cached_data[CONF_APIKEY] = user_input[CONF_APIKEY]
-        self._cached_data[CONF_EMAIL] = None
-        self._cached_data[CONF_PASSWORD] = None
-        return await self._validate_and_save(schema, "apikey")
-
-    async def async_step_credentials(self, user_input=None):
-        email_default = self._cached_data.get(CONF_EMAIL)
-        password_default = self._cached_data.get(CONF_PASSWORD)
-        schema = _credentials_schema(email_default, password_default)
-        if user_input is None:
-            return self.async_show_form(step_id="credentials", data_schema=schema)
-
-        self._cached_data[CONF_EMAIL] = user_input[CONF_EMAIL]
-        self._cached_data[CONF_PASSWORD] = user_input[CONF_PASSWORD]
-        self._cached_data[CONF_APIKEY] = None
-        return await self._validate_and_save(schema, "credentials")
-
-    async def _validate_and_save(self, schema: vol.Schema, step_id: str) -> FlowResult:
-        auth_type = self._cached_data.get(CONF_AUTH_TYPE, AUTH_TYPE_CREDENTIALS)
-        email = self._cached_data.get(CONF_EMAIL)
-        password = self._cached_data.get(CONF_PASSWORD)
-        apikey = self._cached_data.get(CONF_APIKEY)
-
-        if await _credentials_valid(self.hass, email, password, apikey):
+    async def _async_step_sign_in(
+        self, step_id: str, auth_type: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            # An entry stores all four keys; those of the other method are None.
             data = {
                 CONF_AUTH_TYPE: auth_type,
-                CONF_EMAIL: email,
-                CONF_PASSWORD: password,
-                CONF_APIKEY: apikey,
+                CONF_EMAIL: user_input.get(CONF_EMAIL),
+                CONF_PASSWORD: user_input.get(CONF_PASSWORD),
+                CONF_APIKEY: user_input.get(CONF_APIKEY),
             }
-            return self.async_create_entry(title="", data=data)
+            self._email = data[CONF_EMAIL] or self._email
+            try:
+                accounts = await _async_account_numbers(self.hass, data)
+            except OctopyException as err:
+                _LOGGER.debug("Credential validation failed: %s", err)
+                errors["base"] = "invalid_auth"
+            else:
+                return await self._async_finish(data, accounts)
 
-        return self.async_show_form(
-            step_id=step_id,
-            data_schema=schema,
-            errors={"base": "invalid_auth"},
+        schema = (
+            _api_key_schema()
+            if auth_type == AUTH_TYPE_APIKEY
+            else _credentials_schema(self._email)
         )
+        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
 
+    async def _async_finish(
+        self, data: dict[str, Any], accounts: list[str]
+    ) -> ConfigFlowResult:
+        """Store a sign-in that worked, unless its accounts do not fit."""
+        if not accounts:
+            return self.async_abort(reason="no_accounts")
+
+        entry: ConfigEntry | None = None
+        if self.source == config_entries.SOURCE_RECONFIGURE:
+            entry = self._get_reconfigure_entry()
+            # The sign-in may see more or fewer accounts than before, but it
+            # has to be for the account this entry is about. An entry from
+            # before unique IDs that has not been set up since has no accounts
+            # to compare with.
+            known = entry_accounts(entry)
+            if known and known.isdisjoint(accounts):
+                return self.async_abort(reason="wrong_account")
+
+        unique_id = accounts_unique_id(accounts)
+        if entry is None:
+            await self.async_set_unique_id(unique_id)
+            self._abort_if_unique_id_configured()
+        # An entry with another set of accounts that includes one of these.
+        if async_entry_sharing_accounts(self.hass, accounts, other_than=entry):
+            return self.async_abort(reason="already_configured")
+
+        if entry is None:
+            return self.async_create_entry(title="Octopus Spain", data=data)
+        return self.async_update_reload_and_abort(
+            entry, unique_id=unique_id, data_updates=data
+        )
