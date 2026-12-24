@@ -196,14 +196,23 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         account: str,
         start: datetime,
         end: datetime,
-    ) -> list[dict[str, Any]]:
-        """Fetch hourly electricity consumption for a specific range."""
+    ) -> list[dict[str, Any]] | None:
+        """Fetch hourly electricity consumption for a specific range.
+
+        Returns ``None`` when the request failed, so that callers can tell a
+        failed request from a range that simply has no data (``[]``).
+        """
         try:
             return await self._query(
                 lambda c: c.hourly_consumption(account, start, end)
             )
-        except OctopyException as err:
+        except (OctopyException, TimeoutError) as err:
+            # octopy does not wrap a request timeout in an OctopyException.
             _LOGGER.warning(
-                "Failed to fetch hourly consumption for %s: %s", account, err
+                "Failed to fetch hourly consumption for %s (%s to %s): %s",
+                account,
+                start,
+                end,
+                err or type(err).__name__,
             )
-            return []
+            return None
