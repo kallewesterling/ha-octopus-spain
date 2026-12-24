@@ -1,105 +1,298 @@
-# Componente Octopus Spain para Home Assistant
+# Octopus Spain para Home Assistant
 
-## ¿Qué es Octopus Energy?
+Integración personalizada de Home Assistant para clientes de [Octopus Energy España](https://octopusenergy.es/).
+Lee de tu cuenta el saldo del Solar Wallet, el crédito Octopus, la última factura y el consumo eléctrico por horas.
+También importa ese consumo en las estadísticas de Home Assistant, para que puedas usarlo en el panel de Energía.
 
-[Octopus Energy](https://octopusenergy.es/) es una comercializadora eléctrica española.
+Es una bifurcación (fork) de [ha-octopus-spain](https://github.com/MiguelAngelLV/ha-octopus-spain), de
+Miguel Ángel López Vicente. Gracias a su autor por el trabajo original. Esta versión habla con Octopus a través de la
+biblioteca cliente [`octopus-kraken`](https://pypi.org/project/octopus-kraken/), que en Python se importa como `octopy`.
 
-Entre otras ventajas, dispone de la **Solar Wallet**, un servicio que permite acumular crédito obtenido
-por los excedentes solares para reducir a 0€ la factura así como acumular para posteriores facturas.
+Los datos no son en tiempo real. La integración consulta a Octopus cada dos horas, y el consumo que recibe suele ser
+de uno o varios días atrás.
 
+## Requisitos
 
-## ¿Qué hace el componente Octopus Spain?
-
-Este componente conecta con tu cuenta de _Octopus Energy_ para obtener el estado actual de tu **Solar Wallet** 
-así como los datos básicos de última factura.
-
-Este componente ha sido revisado por los ingenerios de _Octopus Energy_ y ha recibido su visto bueno.
+- Home Assistant 2025.11.0 o posterior.
+- Una cuenta de cliente de Octopus Energy España.
+- [HACS](https://hacs.xyz/), si quieres instalarla con HACS.
 
 ## Instalación
 
-Puedes instalar el componente usando HACS:
+### Con HACS
 
-### Directa usando _My Home Assistant_
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=miguelangellv&repository=ha-octopus-spain&category=integration)
+Añade este repositorio a HACS como repositorio personalizado. Este botón lo abre en el HACS de tu Home Assistant:
 
+[![Abre tu Home Assistant y añade este repositorio a HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kallewesterling&repository=ha-octopus-spain&category=integration)
+
+También puedes hacerlo a mano:
+
+1. En HACS, abre el menú de los tres puntos y entra en los repositorios personalizados.
+2. Pega la URL `https://github.com/kallewesterling/ha-octopus-spain`, elige el tipo _Integración_ y añádelo.
+3. Busca «Octopus Spain» en HACS y descárgala.
+4. Reinicia Home Assistant.
 
 ### Manual
-```
-HACS -> Integraciones -> Tres puntitos -> Repositorios Personalizados
-```
-Copias la URL del reposotiro ( https://github.com/MiguelAngelLV/octopus_spain ), como categoría seleccionas _Integración_ y pulsas en _Añadir_.
 
+1. Descarga este repositorio.
+2. Copia la carpeta `custom_components/octopus_spain` dentro de la carpeta `custom_components` de tu configuración
+   de Home Assistant. Si esa carpeta no existe, créala.
+3. Reinicia Home Assistant.
 
 ## Configuración
 
-Una vez instalado, ve a _Dispositivos y Servicios -> Añadir Integración_ y busca _Octopus_.
+1. Ve a _Ajustes > Dispositivos y servicios > Añadir integración_ y busca «Octopus Spain».
+2. En «Iniciar sesión con», elige una de las dos formas de iniciar sesión:
+   - «Correo electrónico y contraseña»: los de tu cuenta de Octopus Energy.
+   - «Clave API»: una clave API de tu cuenta de Octopus Energy.
+3. Escribe los datos que te pide el siguiente paso.
 
-El asistente te solicitará tu email y contraseña de [Octopus Energy](https://octopusenergy.es/)
+La integración inicia sesión con esos datos antes de guardarlos. Si Octopus no los acepta, el asistente te lo dice
+y puedes corregirlos. Si no ha podido conectar con Octopus, puede que tus datos sean correctos: inténtalo de nuevo
+unos minutos después.
 
+Un inicio de sesión puede dar acceso a más de una cuenta de Octopus. Todas quedan en la misma entrada de la
+integración. La misma cuenta no se puede añadir dos veces: si lo intentas, el asistente termina con el
+mensaje «Esta cuenta ya está configurada.»
 
+### Cambiar el inicio de sesión
+
+Para cambiar de forma de iniciar sesión, o para guardar datos nuevos (por ejemplo, después de cambiar la contraseña),
+usa la opción de reconfigurar de la entrada, en la página de la integración. Te vuelve a preguntar la forma de iniciar
+sesión y los datos. Los datos nuevos tienen que ser de la misma cuenta. Para añadir otra cuenta distinta, añade la
+integración otra vez.
+
+### Si Octopus rechaza los datos guardados
+
+Si Octopus deja de aceptar los datos guardados, Home Assistant deja de actualizar la cuenta y te pide volver a iniciar
+sesión. Escribe de nuevo la clave API, o el correo electrónico y la contraseña, según la forma que tuvieras
+configurada.
 
 ## Entidades
-Una vez configurado el componente, tendrás cuatro entidades por cada cuenta que tengas asociada a tu email (normalmente una),
-agrupadas en un dispositivo llamado «Octopus Energy» seguido del número de cuenta. Los nombres de las entidades se muestran
-en el idioma de Home Assistant (español o inglés).
 
-### Solar Wallet
-La entidad Solar Wallet devuelve el valor actual de tu Solar Wallet. Este valor (en euros) estará actualizado al de tu última factura. Actualmente no se puede consultar en tiempo real.
+Cada cuenta de Octopus aparece como un dispositivo llamado «Octopus Energy» seguido del número de cuenta, por ejemplo
+«Octopus Energy A-12345678». Cada dispositivo tiene cuatro sensores. Sus nombres se muestran en español o en inglés,
+según el idioma de Home Assistant.
 
-## Octopus Credit
-La entidad Octopus Credit devuelve el valor actual de tu crédito en Octopus obtenido por cuentas referedidas u otras posibles bonificaciones.
+| Sensor | Unidad | Qué indica |
+| --- | --- | --- |
+| Solar Wallet | € | Saldo del Solar Wallet de la cuenta. Es 0 si la cuenta no tiene Solar Wallet. |
+| Crédito Octopus | € | Saldo de electricidad de la cuenta en Octopus. |
+| Última factura | € | Importe de la última factura de electricidad. Lee la nota de más abajo. |
+| Último consumo horario | kWh | Consumo de una sola hora: la más reciente de la que Octopus ha dado datos. |
 
-### Última Factura
-Esta entidad devuelve el coste de tu última factura.
+Los cuatro sensores se actualizan a la vez: al cargar la integración y, después, cada dos horas.
 
-Adicionalmente, en los atributos, están disponibles las fechas de emisión de esa factura así el periodo (inicio y final) de la misma.
+Si tu inicio de sesión pasa a tener acceso a una cuenta nueva, sus sensores se crean solos en la siguiente
+actualización.
+
+### Última factura
+
+El importe es, por ahora, el total que la API de Octopus da como neto, es decir, antes de impuestos. Puede ser menor
+que lo que te han cobrado. Está pendiente de revisar en la
+[incidencia 8](https://github.com/kallewesterling/ha-octopus-spain/issues/8).
+
+El sensor tiene tres atributos, que son fechas en horario de España:
+
+- `Inicio`: inicio del periodo facturado.
+- `Fin`: fin del periodo facturado.
+- `Emitida`: fecha de emisión de la factura.
+
+Si la cuenta aún no tiene ninguna factura, el estado del sensor es desconocido (`unknown`) y los atributos no
+tienen valor.
 
 ### Último consumo horario
-Esta entidad devuelve el consumo (en kWh) de la hora más reciente que Octopus ha publicado, que suele ser de uno o varios
-días atrás. En los atributos `start_time` y `end_time` se indica a qué hora corresponde. No es una medida en tiempo real:
-para ver el consumo hora a hora usa la estadística de consumo que el componente importa en Home Assistant.
 
+Este sensor no es un contador ni una medida en tiempo real. Es una sola lectura: el consumo de la hora más reciente
+entre las que Octopus ha devuelto para hoy y los dos días anteriores (días en UTC). Esa lectura suele tener un día o
+más de antigüedad.
 
-## Uso
+Sus atributos son:
 
-Podrás usar estas etidades para visualizar el estado así como crear automatizaciones para informate, por ejemplo, 
-cuando se produzca un cambio en el atributo "Emitida" de última fáctura.
+- `start_time` y `end_time`: la hora a la que corresponde la lectura.
+- `unit`: la unidad que indica Octopus.
+- `measurement_count`: cuántas lecturas ha devuelto Octopus para esos tres días.
 
+Si Octopus no ha devuelto ninguna lectura para esos tres días, el estado es desconocido (`unknown`).
 
-Una forma de representar los datos sería esta:
+Para ver el consumo hora a hora, usa la estadística que se explica en
+[Consumo en el panel de Energía](#consumo-en-el-panel-de-energía).
 
-> Los identificadores de este ejemplo (`sensor.solar_wallet`, `sensor.ultima_factura_octopus`...) son los de las
-> instalaciones anteriores a la agrupación por dispositivo, que los conservan al actualizar. En una instalación nueva
-> incluyen el número de cuenta, por ejemplo `sensor.octopus_energy_a_12345678_solar_wallet` y
-> `sensor.octopus_energy_a_12345678_last_invoice`.
+### Identificadores de las entidades
+
+- En una instalación nueva, Home Assistant forma el identificador con el nombre del dispositivo y el del sensor, así
+  que incluye el número de cuenta. Con Home Assistant en español será, por ejemplo,
+  `sensor.octopus_energy_a_12345678_ultima_factura`. Con Home Assistant en inglés,
+  `sensor.octopus_energy_a_12345678_last_invoice`.
+- Las instalaciones anteriores a la agrupación por dispositivo conservan los identificadores que ya tenían, por
+  ejemplo `sensor.solar_wallet`, `sensor.octopus_credit`, `sensor.ultima_factura_octopus` y
+  `sensor.consumo_por_hora`.
+
+Puedes ver los identificadores reales en la página del dispositivo.
+
+## Consumo en el panel de Energía
+
+La integración importa el consumo por horas como una estadística de largo plazo de Home Assistant. No es una entidad:
+no la verás entre los sensores del dispositivo. Para guardarla hace falta la integración Recorder de Home Assistant.
+
+- Identificador: `octopus_spain:energy_consumption_<cuenta>`, con el número de cuenta en minúsculas y un guion bajo
+  en lugar del guion.
+  Para la cuenta `A-12345678` es `octopus_spain:energy_consumption_a_12345678`.
+- Nombre: «Consumo Electrico». Si tu inicio de sesión tiene varias cuentas, lleva el número de cuenta detrás:
+  «Consumo Electrico (A-12345678)».
+- Unidad: kWh.
+
+Cómo se rellena:
+
+- La primera vez se importa desde el día 1 del mes en curso (medianoche en horario de España). Los meses anteriores no
+  se importan.
+- Después se añaden las horas nuevas tras cada actualización, es decir, cada dos horas.
+- Al cargar la integración y, después, una vez al día, se repasan los 10 días anteriores a la última hora guardada.
+  Así se recogen las horas que Octopus publica tarde o corrige dentro de ese plazo.
+- Si falla la petición de un día, la importación se detiene en ese día y lo reintenta tras la siguiente
+  actualización.
+
+Para añadirla al panel de Energía:
+
+1. Abre la configuración del panel de Energía.
+2. En el apartado de la red eléctrica, añade un consumo.
+3. Elige la estadística «Consumo Electrico».
+
+Como Octopus da el consumo con retraso, lo normal es que el panel muestre el consumo de días pasados y no el de hoy.
+
+## Ejemplos de uso
+
+Los identificadores de estos ejemplos son de muestra. Cámbialos por los de tus entidades (mira
+[Identificadores de las entidades](#identificadores-de-las-entidades)).
+
+### Tarjeta
+
+Una tarjeta de entidades con los saldos, la última factura y sus fechas:
 
 ```yaml
-title: Octopus Spain
 type: entities
+title: Octopus Spain
 entities:
-  - entity: sensor.ultima_factura_octopus
-  - entity: sensor.solar_wallet
-  - entity: sensor.octopus_credit
+  - entity: sensor.octopus_energy_a_12345678_ultima_factura
+    name: Última factura
+  - entity: sensor.octopus_energy_a_12345678_solar_wallet
+    name: Solar Wallet
+  - entity: sensor.octopus_energy_a_12345678_credito_octopus
+    name: Crédito Octopus
   - type: attribute
-    entity: sensor.ultima_factura_octopus
+    entity: sensor.octopus_energy_a_12345678_ultima_factura
     name: Inicio
     icon: mdi:calendar-start
     attribute: Inicio
   - type: attribute
-    entity: sensor.ultima_factura_octopus
+    entity: sensor.octopus_energy_a_12345678_ultima_factura
     name: Fin
     icon: mdi:calendar-end
     attribute: Fin
   - type: attribute
-    entity: sensor.ultima_factura_octopus
+    entity: sensor.octopus_energy_a_12345678_ultima_factura
     name: Emitida
     icon: mdi:email-fast-outline
     attribute: Emitida
 ```
 
-![card.png](img/card.png)
+### Aviso cuando hay una factura nueva
 
-## Videotutorial
+Esta automatización crea una notificación cuando cambia el atributo `Emitida` de la última factura.
 
-[![Octopus Spain](http://img.youtube.com/vi/fJ1W_wACbfw/0.jpg)](http://www.youtube.com/watch?v=fJ1W_wACbfw)
+Los sensores pasan a no disponible (`unavailable`) cuando falla una actualización, y entonces el atributo desaparece
+hasta que vuelven. La condición evita que eso cuente como una factura nueva: solo deja pasar el cambio si el sensor
+tenía un valor antes y lo tiene después.
 
+```yaml
+alias: Aviso de nueva factura de Octopus
+triggers:
+  - trigger: state
+    entity_id: sensor.octopus_energy_a_12345678_ultima_factura
+    attribute: Emitida
+conditions:
+  - condition: template
+    value_template: >-
+      {% set sin_valor = ['unavailable', 'unknown'] %}
+      {{ trigger.from_state is not none
+         and trigger.from_state.state not in sin_valor
+         and trigger.to_state is not none
+         and trigger.to_state.state not in sin_valor
+         and trigger.to_state.attributes.get('Emitida') is not none }}
+actions:
+  - action: persistent_notification.create
+    data:
+      title: Nueva factura de Octopus
+      message: >-
+        Importe: {{ trigger.to_state.state }} €.
+        Periodo: del {{ trigger.to_state.attributes.get('Inicio') }}
+        al {{ trigger.to_state.attributes.get('Fin') }}.
+```
+
+Con esta condición, una factura que llegue justo cuando el sensor vuelve de estar no disponible no genera aviso.
+
+## Solución de problemas
+
+### Registro de depuración
+
+Añade esto a `configuration.yaml` y reinicia Home Assistant:
+
+```yaml
+logger:
+  default: warning
+  logs:
+    custom_components.octopus_spain: debug
+    octopy: debug
+```
+
+Si ya tienes una sección `logger:`, añade solo las dos líneas de `logs:`. La primera es el registro de la integración
+y la segunda, el de la biblioteca cliente.
+
+El registro de depuración incluye tu número de cuenta. Revísalo antes de compartirlo.
+
+### Sensores no disponibles
+
+Un sensor está no disponible (`unavailable`) cuando la última actualización ha fallado: no se ha podido iniciar
+sesión o conectar con Octopus, no se ha podido obtener la lista de cuentas o no se han podido leer los datos de
+ninguna cuenta. También lo está si tu inicio de sesión ya no tiene acceso a esa cuenta. No hace falta hacer nada:
+Home Assistant lo vuelve a intentar en la siguiente actualización y el sensor recupera su valor cuando funciona.
+
+Si tienes varias cuentas y solo falla la lectura de una, esa cuenta conserva sus últimos valores y no pasa a no
+disponible.
+
+Si Octopus ha rechazado tus datos, la integración no lo reintenta sola. Home Assistant te pide volver a iniciar sesión
+(mira [Si Octopus rechaza los datos guardados](#si-octopus-rechaza-los-datos-guardados)).
+
+Un estado desconocido (`unknown`) es otra cosa: la actualización ha funcionado, pero no hay valor para ese sensor.
+
+Si con una versión anterior añadiste la misma cuenta dos veces, la integración lo avisa en el registro de Home
+Assistant. Borra una de las dos entradas.
+
+### Avisar de un problema
+
+Abre una incidencia en <https://github.com/kallewesterling/ha-octopus-spain/issues>. Esta bifurcación tiene su propio
+código, así que no uses el repositorio original para problemas de esta versión.
+
+## Desarrollo
+
+Las pruebas sin conexión y el linter son los mismos que ejecuta la integración continua
+(`.github/workflows/test.yml`, con Python 3.14). La instalación de las pruebas incluye Home Assistant.
+
+```sh
+python -m pip install -r requirements-test.txt -r requirements-test-ha.txt
+python -m pytest -m "not live"
+```
+
+```sh
+python -m pip install -r requirements-lint.txt
+ruff check .
+ruff format --check .
+```
+
+Las pruebas marcadas como `live` llaman a la API real de Octopus y se omiten si no hay credenciales. Para ejecutarlas,
+copia `.env.test.example` a `.env.test`, rellénalo y ejecuta `python -m pytest -m live` en un entorno sin
+`requirements-test-ha.txt`, porque ese plugin bloquea las conexiones de red.
+
+## Licencia
+
+Este proyecto se distribuye bajo la licencia MIT. Consulta el archivo [LICENSE](LICENSE).
