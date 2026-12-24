@@ -1,4 +1,20 @@
 {
+  "entity": {
+    "sensor": {
+      "solar_wallet": {
+        "name": "Solar Wallet"
+      },
+      "octopus_credit": {
+        "name": "Octopus Credit"
+      },
+      "last_invoice": {
+        "name": "Last invoice"
+      },
+      "hourly_consumption": {
+        "name": "Latest hourly consumption"
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
