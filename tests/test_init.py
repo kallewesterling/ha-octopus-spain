@@ -28,7 +28,7 @@ from custom_components.octopus_spain.const import (  # noqa: E402
 ACCOUNT = "A-12345678"
 LOGIN = "custom_components.octopus_spain.coordinator.AsyncKrakenGraphQLClient.login"
 IMPORTER_SETUP = (
-    "custom_components.octopus_spain.sensor."
+    "custom_components.octopus_spain.statistics."
     "OctopusConsumptionStatisticsImporter.async_setup"
 )
 

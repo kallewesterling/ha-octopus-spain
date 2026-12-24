@@ -32,7 +32,7 @@ from custom_components.octopus_spain.const import DOMAIN  # noqa: E402
 from custom_components.octopus_spain.coordinator import (  # noqa: E402
     OctopusCoordinator,
 )
-from custom_components.octopus_spain.sensor import (  # noqa: E402
+from custom_components.octopus_spain.statistics import (  # noqa: E402
     OctopusConsumptionStatisticsImporter,
 )
 
@@ -107,7 +107,7 @@ def new_importer(hass, coordinator) -> OctopusConsumptionStatisticsImporter:
 
 
 async def run(hass, importer) -> None:
-    await importer._async_process_update()
+    await importer.async_import()
     await async_wait_recording_done(hass)
 
 
@@ -231,7 +231,7 @@ async def test_overlapping_runs_do_not_both_import(hass, coordinator, client) ->
     importer = new_importer(hass, coordinator)
 
     await asyncio.gather(
-        importer._async_process_update(), importer._async_process_update()
+        importer.async_import(), importer.async_import()
     )
     await async_wait_recording_done(hass)
 

@@ -1,7 +1,7 @@
 """Turn hourly consumption readings into cumulative statistics rows.
 
 Pure functions, with no Home Assistant imports, so the arithmetic can be tested
-on its own. The importer in ``sensor.py`` does the reading and writing.
+on its own. The importer in ``statistics.py`` does the reading and writing.
 """
 
 from __future__ import annotations

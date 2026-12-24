@@ -35,7 +35,7 @@ ACCOUNT = "A-11111111"
 OTHER = "A-22222222"
 LOGIN = "custom_components.octopus_spain.coordinator.AsyncKrakenGraphQLClient.login"
 IMPORTER_SETUP = (
-    "custom_components.octopus_spain.sensor."
+    "custom_components.octopus_spain.statistics."
     "OctopusConsumptionStatisticsImporter.async_setup"
 )
 COORDINATOR_LOGGER = "custom_components.octopus_spain.coordinator"
