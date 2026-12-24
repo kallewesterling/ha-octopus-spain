@@ -191,10 +191,19 @@ def _values(hass: HomeAssistant, account: str) -> dict[str, str]:
     return {key: _state(hass, key, account).state for key in VALUES}
 
 
-def _device(hass: HomeAssistant, account: str) -> dr.DeviceEntry:
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, account)})
-    assert device is not None, f"no device for {account}"
-    return device
+def _device(
+    hass: HomeAssistant, entry: MockConfigEntry, account: str
+) -> dr.DeviceEntry:
+    """The entry's device for the account, identified by ``(DOMAIN, account)``."""
+    devices = [
+        device
+        for device in dr.async_entries_for_config_entry(
+            dr.async_get(hass), entry.entry_id
+        )
+        if device.identifiers == {(DOMAIN, account)}
+    ]
+    assert len(devices) == 1, f"{len(devices)} devices for {account}"
+    return devices[0]
 
 
 def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -255,7 +264,7 @@ async def test_entities_of_an_existing_install_keep_their_entity_ids(
     registry.async_update_entity("sensor.octopus_credit", name="Mi crédito")
 
     async with _loaded(hass, _client({ACCOUNT: _summary()}), entry):
-        device = _device(hass, ACCOUNT)
+        device = _device(hass, entry, ACCOUNT)
         assert len(hass.states.async_entity_ids("sensor")) == 4
         for key, entity_id in old_entity_ids.items():
             assert _registered(hass, key, ACCOUNT).entity_id == entity_id
@@ -285,7 +294,7 @@ async def test_one_device_per_account(hass: HomeAssistant) -> None:
         }
 
         for account in (ACCOUNT, OTHER):
-            device = _device(hass, account)
+            device = _device(hass, entry, account)
             assert device.name == f"Octopus Energy {account}"
             assert device.manufacturer == "Octopus Energy España"
             assert device.entry_type is dr.DeviceEntryType.SERVICE
@@ -519,7 +528,7 @@ async def test_account_appearing_later_gets_its_sensors_without_a_reload(
         }
         assert _values(hass, OTHER) == OTHER_VALUES
         assert _values(hass, ACCOUNT) == VALUES
-        device = _device(hass, OTHER)
+        device = _device(hass, entry, OTHER)
         for key in KEYS:
             assert _registered(hass, key, OTHER).device_id == device.id
 
