@@ -5,10 +5,16 @@ skipped when it is not installed.
 
 Every hour in the fake API is worth 1 kWh unless a test says otherwise, so the
 expected ``sum`` of a row is simply its position in the series.
+
+The first half of the file runs one importer by hand. The second half sets the
+config entry up, so that the coordinator and the importers run as they do in
+Home Assistant, and counts the requests the fake API receives.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+import time
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -18,6 +24,7 @@ from homeassistant.components.recorder import get_instance  # noqa: E402
 from homeassistant.components.recorder.statistics import (  # noqa: E402
     statistics_during_period,
 )
+from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.util import dt as dt_util  # noqa: E402
 from octopy.exceptions import OctopyException  # noqa: E402
@@ -28,7 +35,13 @@ from pytest_homeassistant_custom_component.components.recorder.common import (  
     async_wait_recording_done,
 )
 
-from custom_components.octopus_spain.const import DOMAIN  # noqa: E402
+from custom_components.octopus_spain.const import (  # noqa: E402
+    CONF_APIKEY,
+    CONF_AUTH_TYPE,
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    DOMAIN,
+)
 from custom_components.octopus_spain.coordinator import (  # noqa: E402
     OctopusCoordinator,
 )
@@ -38,9 +51,19 @@ from custom_components.octopus_spain.statistics import (  # noqa: E402
 
 ACCOUNT = "A-12345678"
 STATISTIC_ID = "octopus_spain:energy_consumption_a_12345678"
+OTHER = "A-87654321"
+OTHER_STATISTIC_ID = "octopus_spain:energy_consumption_a_87654321"
+LOGIN = "custom_components.octopus_spain.coordinator.AsyncKrakenGraphQLClient.login"
 NOW = "2026-03-20 12:00:00+00:00"
 MONTH_START = datetime(2026, 3, 1, tzinfo=UTC)
+# Midnight on 1 March in Spain, which is on winter time (UTC+1) until the 29th.
+LOCAL_MONTH_START = datetime(2026, 2, 28, 23, tzinfo=UTC)
 HOUR = timedelta(hours=1)
+# The key of the coordinator's per-day results, spelled out on purpose: it is
+# part of what the coordinator promises the importer.
+DAYS_KEY = "hourly_consumption_days"
+# What one coordinator update requests at NOW: the three UTC days up to today.
+COORDINATOR_DAYS = [(ACCOUNT, date(2026, 3, day)) for day in (18, 19, 20)]
 
 pytestmark = pytest.mark.freeze_time(NOW)
 
@@ -50,19 +73,47 @@ def at(day: int, hour: int = 0, minute: int = 0) -> datetime:
 
 
 class FakeClient:
-    """Stands in for octopy's client: serves hourly rows from a dict."""
+    """Stands in for octopy's client: serves hourly rows from a dict.
+
+    Every account gets the same rows.
+    """
 
     def __init__(self) -> None:
+        self.accounts = [ACCOUNT]
         # 1 March 00:00 up to and including 18 March 23:00: 432 hours.
         self.rows: dict[datetime, str] = {
             MONTH_START + i * HOUR: "1.0" for i in range(18 * 24)
         }
         self.fail_days: set[int] = set()
+        self.fail_summary = False
         self.calls = 0
+        # (account, UTC day) of every consumption request, in order.
+        self.requests: list[tuple[str, date]] = []
+        # A request for this day of the month waits until ``release`` is set.
+        self.hold_day: int | None = None
+        self.release = asyncio.Event()
+        self.holding = 0
+        self.cancelled = 0
+
+    async def account_numbers(self):
+        return list(self.accounts)
+
+    async def account_summary(self, account):
+        if self.fail_summary:
+            raise OctopyException("simulated API failure")
+        return {}
 
     async def hourly_consumption(self, account, start, end, **kwargs):
         self.calls += 1
+        self.requests.append((account, date(start.year, start.month, start.day)))
         await asyncio.sleep(0)
+        if start.day == self.hold_day:
+            self.holding += 1
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
         if start.day in self.fail_days:
             raise OctopyException("simulated API failure")
         return [
@@ -111,21 +162,40 @@ async def run(hass, importer) -> None:
     await async_wait_recording_done(hass)
 
 
-async def stored(hass) -> dict[datetime, float]:
+async def settle(hass) -> None:
+    """Wait for the imports that are running, then for the recorder to store them."""
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await async_wait_recording_done(hass)
+
+
+async def wait_until(hass, condition, what: str) -> None:
+    """Wait up to five seconds of real time for ``condition()`` to hold.
+
+    The event loop's clock is frozen along with the test's time, so a timeout
+    counted by asyncio would never run out. A sleep in a worker thread does.
+    """
+    for _ in range(500):
+        if condition():
+            return
+        await hass.async_add_executor_job(time.sleep, 0.01)
+    pytest.fail(f"gave up waiting for {what}")
+
+
+async def stored(hass, statistic_id: str = STATISTIC_ID) -> dict[datetime, float]:
     """Every stored row of the statistic: hour start -> cumulative sum."""
     result = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
         hass,
         datetime(2026, 1, 1, tzinfo=UTC),
         None,
-        {STATISTIC_ID},
+        {statistic_id},
         "hour",
         None,
         {"sum"},
     )
     return {
         dt_util.utc_from_timestamp(row["start"]): round(row["sum"], 6)
-        for row in result.get(STATISTIC_ID, [])
+        for row in result.get(statistic_id, [])
     }
 
 
@@ -235,5 +305,284 @@ async def test_overlapping_runs_do_not_both_import(hass, coordinator, client) ->
     )
     await async_wait_recording_done(hass)
 
-    assert client.calls == 20, "one run fetches 1 to 20 March; the other must not"
+    assert client.calls == 21, "one run fetches 28 Feb to 20 March; the other must not"
     assert_gapless(await stored(hass), 432)
+
+
+async def test_first_import_starts_at_local_midnight_on_the_first(
+    hass, coordinator, client
+) -> None:
+    """The month starts at midnight in Spain, an hour before it does in UTC."""
+    for hour in range(24):
+        client.rows[datetime(2026, 2, 28, hour, tzinfo=UTC)] = "5.0"
+
+    await run(hass, new_importer(hass, coordinator))
+
+    rows = await stored(hass)
+    assert min(rows) == LOCAL_MONTH_START, "the first local hour of the month"
+    assert rows[LOCAL_MONTH_START] == 5.0
+    assert rows[at(1, 0)] == 6.0
+    assert rows[at(18, 23)] == 5.0 + 432
+    assert len(rows) == 433
+
+
+@pytest.mark.freeze_time("2026-07-10 12:00:00+00:00")
+async def test_first_import_starts_at_local_midnight_in_summer(
+    hass, coordinator, client
+) -> None:
+    """On summer time (UTC+2) the month starts at 22:00 UTC the day before."""
+    client.rows = {
+        datetime(2026, 6, 30, 20, tzinfo=UTC) + i * HOUR: "1.0" for i in range(6)
+    }
+
+    await run(hass, new_importer(hass, coordinator))
+
+    assert await stored(hass) == {
+        datetime(2026, 6, 30, 22, tzinfo=UTC): 1.0,
+        datetime(2026, 6, 30, 23, tzinfo=UTC): 2.0,
+        datetime(2026, 7, 1, 0, tzinfo=UTC): 3.0,
+        datetime(2026, 7, 1, 1, tzinfo=UTC): 4.0,
+    }
+
+
+async def test_cancelled_import_frees_the_importer_and_writes_nothing(
+    hass, coordinator, client
+) -> None:
+    """Cancelled half-way, an import stores nothing and the next one runs."""
+    importer = new_importer(hass, coordinator)
+    client.hold_day = 10
+    task = asyncio.ensure_future(importer.async_import())
+    await wait_until(hass, lambda: client.holding, "the import to reach 10 March")
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await async_wait_recording_done(hass)
+    assert await stored(hass) == {}, "the days read before the cancellation"
+
+    client.hold_day = None
+    # Skipped as "already running" if the cancelled run had kept its lock.
+    await run(hass, importer)
+
+    assert_gapless(await stored(hass), 432)
+
+
+# --- With the config entry set up --------------------------------------------
+
+
+@pytest.fixture
+def entry(hass: HomeAssistant, client: FakeClient, enable_custom_integrations):
+    """A config entry, not set up yet, whose sign-ins return the fake client."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Octopus Spain",
+        data={
+            CONF_AUTH_TYPE: "apikey",
+            CONF_APIKEY: "test-key",
+            CONF_EMAIL: None,
+            CONF_PASSWORD: None,
+        },
+    )
+    entry.add_to_hass(hass)
+    with patch(LOGIN, AsyncMock(return_value=client)):
+        yield entry
+
+
+async def set_up(hass, entry) -> OctopusCoordinator:
+    """Set the entry up, let the first import finish, return the coordinator."""
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await settle(hass)
+    assert entry.state is ConfigEntryState.LOADED
+    return entry.runtime_data.coordinator
+
+
+async def refresh(hass, coordinator) -> None:
+    """One coordinator update, and the imports it starts."""
+    await coordinator.async_refresh()
+    await settle(hass)
+
+
+async def unload(hass, entry) -> None:
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_setup_does_not_wait_for_the_first_import(hass, entry, client) -> None:
+    """Setup returns while the first import is still waiting for the API."""
+    client.hold_day = 10
+    setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+    try:
+        await wait_until(
+            hass, setup.done, "setup to return while an import request is pending"
+        )
+        assert setup.result() is True
+        assert entry.state is ConfigEntryState.LOADED
+        await wait_until(hass, lambda: client.holding, "the import to reach 10 March")
+        await async_wait_recording_done(hass)
+        assert await stored(hass) == {}
+    finally:
+        client.release.set()
+        await setup
+
+    await settle(hass)
+    assert_gapless(await stored(hass), 432)
+    await unload(hass, entry)
+
+
+async def test_unload_cancels_the_import_and_a_reload_imports(
+    hass, entry, client
+) -> None:
+    """Unloading stops a running import; nothing of it is stored."""
+    client.hold_day = 10
+    setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+    try:
+        await wait_until(
+            hass, setup.done, "setup to return while an import request is pending"
+        )
+        await wait_until(hass, lambda: client.holding, "the import to reach 10 March")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        client.release.set()
+        await setup
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert client.cancelled == 1
+    calls = client.calls
+    await settle(hass)
+    assert client.calls == calls, "the cancelled import went on making requests"
+    assert await stored(hass) == {}, "the days read before the cancellation"
+
+    client.hold_day = None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await settle(hass)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert_gapless(await stored(hass), 432)
+    await unload(hass, entry)
+
+
+async def test_first_import_only_requests_days_the_coordinator_did_not(
+    hass, entry, client
+) -> None:
+    """The backfill takes the coordinator's three days and asks for the rest."""
+    await set_up(hass, entry)
+
+    backfill = [(ACCOUNT, date(2026, 2, 28))]
+    backfill += [(ACCOUNT, date(2026, 3, day)) for day in range(1, 18)]
+    assert client.requests == COORDINATOR_DAYS + backfill
+    assert_gapless(await stored(hass), 432)
+    await unload(hass, entry)
+
+
+async def test_normal_cycle_makes_no_requests_beyond_the_coordinators(
+    hass, entry, client
+) -> None:
+    """The importer needs the last three days; the coordinator just read them."""
+    coordinator = await set_up(hass, entry)
+    for hour in range(6):
+        client.rows[at(19, hour)] = "1.0"
+    client.requests.clear()
+
+    await refresh(hass, coordinator)
+
+    assert client.requests == COORDINATOR_DAYS
+    assert_gapless(await stored(hass), 432 + 6)
+    await unload(hass, entry)
+
+
+async def test_daily_look_back_only_requests_days_the_coordinator_did_not(
+    hass, entry, client, freezer
+) -> None:
+    """The look-back asks for the days before the coordinator's three."""
+    coordinator = await set_up(hass, entry)
+    del client.rows[at(12, 10)]
+    client.requests.clear()
+    await refresh(hass, coordinator)
+    assert client.requests == COORDINATOR_DAYS, "no look-back twice in a day"
+
+    client.rows[at(12, 10)] = "3.0"
+    client.requests.clear()
+    freezer.tick(timedelta(days=1))
+    await refresh(hass, coordinator)
+
+    # Ten days back from the newest stored hour, 18 March, up to today.
+    looked_back = [(ACCOUNT, date(2026, 3, day)) for day in range(8, 19)]
+    updated = [(ACCOUNT, date(2026, 3, day)) for day in (19, 20, 21)]
+    assert client.requests == updated + looked_back
+    rows = await stored(hass)
+    assert rows[at(12, 10)] == 11 * 24 + 10 + 3
+    assert rows[at(18, 23)] == 432 + 2
+    await unload(hass, entry)
+
+
+async def test_coordinator_keeps_each_day_and_tells_failed_from_empty(
+    hass, entry, client
+) -> None:
+    """A failed day is None and an empty one is []; the flat list is unchanged."""
+    client.fail_days = {19}
+
+    coordinator = await set_up(hass, entry)
+
+    data = coordinator.data[ACCOUNT]
+    days = data[DAYS_KEY]
+    assert list(days) == [date(2026, 3, 18), date(2026, 3, 19), date(2026, 3, 20)]
+    assert [m["startAt"] for m in days[date(2026, 3, 18)]] == [
+        at(18, hour).isoformat() for hour in range(24)
+    ]
+    assert days[date(2026, 3, 19)] is None
+    assert days[date(2026, 3, 20)] == []
+    assert data["hourly_consumption"] == days[date(2026, 3, 18)]
+    assert set(data["hourly_consumption"][-1]) == {"startAt", "endAt", "value", "unit"}
+    await unload(hass, entry)
+
+
+async def test_day_the_coordinator_failed_to_fetch_stops_the_import(
+    hass, entry, client
+) -> None:
+    """Like a failed request of the importer's own: nothing past that day."""
+    coordinator = await set_up(hass, entry)
+    for hour in range(24):
+        client.rows[at(19, hour)] = "1.0"
+    for hour in range(6):
+        client.rows[at(20, hour)] = "1.0"
+    client.fail_days = {19}
+    client.requests.clear()
+
+    await refresh(hass, coordinator)
+
+    assert client.requests == COORDINATOR_DAYS, "the importer must not ask again"
+    rows = await stored(hass)
+    assert max(rows) == at(18, 23), "nothing may be imported after the failed day"
+    assert_gapless(rows, 432)
+
+    client.fail_days = set()
+    await refresh(hass, coordinator)
+
+    assert_gapless(await stored(hass), 432 + 24 + 6)
+    await unload(hass, entry)
+
+
+async def test_failed_update_starts_no_import(hass, entry, client) -> None:
+    """After an update that failed there is nothing new to import."""
+    coordinator = await set_up(hass, entry)
+    client.fail_summary = True
+    client.requests.clear()
+
+    await refresh(hass, coordinator)
+
+    assert coordinator.last_update_success is False
+    assert client.requests == []
+    await unload(hass, entry)
+
+
+async def test_account_that_appears_later_is_imported(hass, entry, client) -> None:
+    """An account first listed in a later update gets its statistics too."""
+    coordinator = await set_up(hass, entry)
+    assert await stored(hass, OTHER_STATISTIC_ID) == {}
+
+    client.accounts.append(OTHER)
+    await refresh(hass, coordinator)
+
+    assert_gapless(await stored(hass, OTHER_STATISTIC_ID), 432)
+    assert_gapless(await stored(hass), 432)
+    await unload(hass, entry)

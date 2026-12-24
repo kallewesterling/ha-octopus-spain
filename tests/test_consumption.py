@@ -2,6 +2,9 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from custom_components.octopus_spain.lib import consumption
 from custom_components.octopus_spain.lib.consumption import (
     build_statistics,
     parse_measurements,
@@ -114,3 +117,40 @@ def test_parse_measurements_last_value_wins_for_a_repeated_hour():
     )
     assert readings == {h(0): 2.0}
     assert skipped == 0
+
+
+def utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        # Winter time, UTC+1: the month starts at 23:00 UTC the day before.
+        pytest.param(utc(2026, 3, 20, 12), utc(2026, 2, 28, 23), id="winter"),
+        # Summer time, UTC+2: at 22:00 UTC the day before.
+        pytest.param(utc(2026, 7, 10, 12), utc(2026, 6, 30, 22), id="summer"),
+        # The clocks change during March and October, not on the first.
+        pytest.param(utc(2026, 3, 30, 12), utc(2026, 2, 28, 23), id="after-change"),
+        pytest.param(utc(2026, 11, 2, 12), utc(2026, 10, 31, 23), id="november"),
+        pytest.param(utc(2026, 1, 15, 12), utc(2025, 12, 31, 23), id="january"),
+        # Already the first in Spain while UTC is still on the last of the month.
+        pytest.param(utc(2026, 6, 30, 22, 30), utc(2026, 6, 30, 22), id="local-first"),
+        pytest.param(utc(2026, 6, 30, 22), utc(2026, 6, 30, 22), id="exactly-midnight"),
+        # Still the last of the month in Spain.
+        pytest.param(utc(2026, 6, 30, 21, 59), utc(2026, 5, 31, 22), id="local-last"),
+    ],
+)
+def test_month_start_is_local_midnight_on_the_first(now, expected) -> None:
+    start = consumption.month_start(now)
+
+    assert start == expected
+    assert start.utcoffset() == timedelta(0), "the result is in UTC"
+
+
+def test_month_start_takes_any_time_zone() -> None:
+    """The same instant gives the same answer whatever zone it is written in."""
+    tokyo = timezone(timedelta(hours=9))
+    now = utc(2026, 6, 30, 22, 30).astimezone(tokyo)
+
+    assert consumption.month_start(now) == utc(2026, 6, 30, 22)
