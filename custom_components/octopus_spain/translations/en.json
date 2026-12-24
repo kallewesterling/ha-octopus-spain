@@ -1,32 +1,68 @@
 {
   "config": {
-    "abort": {
-      "already_configured": "Device is already configured"
-    },
-    "error": {
-      "invalid_auth": "Email or password are invalid."
-    },
     "step": {
       "user": {
         "title": "Octopus Energy Spain",
+        "data": {
+          "auth_type": "Sign in with"
+        }
+      },
+      "apikey": {
+        "title": "Sign in with an API key",
+        "data": {
+          "apikey": "API key"
+        }
+      },
+      "credentials": {
+        "title": "Sign in with email and password",
         "data": {
           "email": "Email",
           "password": "Password"
         }
       }
+    },
+    "error": {
+      "invalid_auth": "Could not sign in to Octopus Energy with these details. Check them and try again.",
+      "cannot_connect": "Could not connect to Octopus Energy.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This account is already configured."
     }
   },
   "options": {
-    "error": {
-      "invalid_auth": "Email or password are invalid."
-    },
     "step": {
       "init": {
-        "title": "Octopus Energy Spain.",
+        "title": "Change how you sign in",
+        "data": {
+          "auth_type": "Sign in with"
+        }
+      },
+      "apikey": {
+        "title": "Sign in with an API key",
+        "data": {
+          "apikey": "API key"
+        }
+      },
+      "credentials": {
+        "title": "Sign in with email and password",
         "data": {
           "email": "Email",
           "password": "Password"
         }
+      }
+    },
+    "error": {
+      "invalid_auth": "Could not sign in to Octopus Energy with these details. Check them and try again.",
+      "cannot_connect": "Could not connect to Octopus Energy.",
+      "unknown": "Unexpected error."
+    }
+  },
+  "selector": {
+    "auth_type": {
+      "options": {
+        "credentials": "Email and password",
+        "api_key": "API key"
       }
     }
   }

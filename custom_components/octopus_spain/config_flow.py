@@ -29,6 +29,7 @@ from .const import (
     CONF_EMAIL,
     CONF_PASSWORD,
     DOMAIN,
+    LEGACY_AUTH_TYPES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,7 +55,12 @@ async def _credentials_valid(hass, email, password, apikey) -> bool:
         return False
 
 AUTH_SELECTOR = SelectSelector(
-    SelectSelectorConfig(options=AUTH_OPTIONS, mode=SelectSelectorMode.DROPDOWN, multiple=False)
+    SelectSelectorConfig(
+        options=AUTH_OPTIONS,
+        mode=SelectSelectorMode.DROPDOWN,
+        multiple=False,
+        translation_key="auth_type",
+    )
 )
 API_KEY_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD))
 EMAIL_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.EMAIL))
@@ -63,8 +69,19 @@ AUTH_TYPE_CREDENTIALS = AUTH_OPTIONS[0]
 AUTH_TYPE_APIKEY = AUTH_OPTIONS[1]
 
 
+def _normalize_auth_type(value: str | None) -> str:
+    """Return a current selector value for a stored sign-in method.
+
+    Entries created by earlier releases store "username/password" or "apikey".
+    The stored value is only used to preselect the method, so it is mapped
+    here instead of being migrated.
+    """
+    value = LEGACY_AUTH_TYPES.get(value, value)
+    return value if value in AUTH_OPTIONS else AUTH_TYPE_CREDENTIALS
+
+
 def _auth_schema(default: str | None = None) -> vol.Schema:
-    value = default or AUTH_OPTIONS[0]
+    value = _normalize_auth_type(default)
     return vol.Schema({vol.Required(CONF_AUTH_TYPE, default=value): AUTH_SELECTOR})
 
 
@@ -174,7 +191,7 @@ class OptionFlowHandler(config_entries.OptionsFlow):
     def __init__(self, config_entry):
         base = {**config_entry.data, **dict(config_entry.options)}
         self._cached_data: dict[str, Any] = {
-            CONF_AUTH_TYPE: base.get(CONF_AUTH_TYPE, AUTH_TYPE_CREDENTIALS),
+            CONF_AUTH_TYPE: _normalize_auth_type(base.get(CONF_AUTH_TYPE)),
             CONF_EMAIL: base.get(CONF_EMAIL),
             CONF_PASSWORD: base.get(CONF_PASSWORD),
             CONF_APIKEY: base.get(CONF_APIKEY),

@@ -1,32 +1,68 @@
 {
   "config": {
-    "abort": {
-      "already_configured": "Device is already configured"
-    },
-    "error": {
-      "invalid_auth": "Email o contraseña inválidos."
-    },
     "step": {
       "user": {
-        "title": "Octopus Energy Spain",
+        "title": "Octopus Energy España",
         "data": {
-          "email": "Email",
+          "auth_type": "Iniciar sesión con"
+        }
+      },
+      "apikey": {
+        "title": "Iniciar sesión con una clave API",
+        "data": {
+          "apikey": "Clave API"
+        }
+      },
+      "credentials": {
+        "title": "Iniciar sesión con correo electrónico y contraseña",
+        "data": {
+          "email": "Correo electrónico",
           "password": "Contraseña"
         }
       }
+    },
+    "error": {
+      "invalid_auth": "No se ha podido iniciar sesión en Octopus Energy con estos datos. Revísalos e inténtalo de nuevo.",
+      "cannot_connect": "No se ha podido conectar con Octopus Energy.",
+      "unknown": "Error inesperado."
+    },
+    "abort": {
+      "already_configured": "Esta cuenta ya está configurada."
     }
   },
   "options": {
-    "error": {
-      "invalid_auth": "Email o contraseña inválidos."
-    },
     "step": {
       "init": {
-        "title": "Octopus Energy Spain.",
+        "title": "Cambiar la forma de iniciar sesión",
         "data": {
-          "email": "Email",
+          "auth_type": "Iniciar sesión con"
+        }
+      },
+      "apikey": {
+        "title": "Iniciar sesión con una clave API",
+        "data": {
+          "apikey": "Clave API"
+        }
+      },
+      "credentials": {
+        "title": "Iniciar sesión con correo electrónico y contraseña",
+        "data": {
+          "email": "Correo electrónico",
           "password": "Contraseña"
         }
+      }
+    },
+    "error": {
+      "invalid_auth": "No se ha podido iniciar sesión en Octopus Energy con estos datos. Revísalos e inténtalo de nuevo.",
+      "cannot_connect": "No se ha podido conectar con Octopus Energy.",
+      "unknown": "Error inesperado."
+    }
+  },
+  "selector": {
+    "auth_type": {
+      "options": {
+        "credentials": "Correo electrónico y contraseña",
+        "api_key": "Clave API"
       }
     }
   }
