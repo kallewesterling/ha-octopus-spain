@@ -2,11 +2,13 @@
   "domain": "octopus_spain",
   "name": "Octopus Spain",
   "after_dependencies": ["recorder"],
-  "codeowners": ["@miguelangellv"],
+  "codeowners": ["@kallewesterling"],
   "config_flow": true,
-  "documentation": "https://github.com/MiguelAngelLV/octopus_spain",
-  "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/MiguelAngelLV/issues",
-  "requirements": ["octopus-kraken[async]>=0.1.0"],
+  "documentation": "https://github.com/kallewesterling/ha-octopus-spain",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/kallewesterling/ha-octopus-spain/issues",
+  "loggers": ["octopy"],
+  "requirements": ["octopus-kraken[async]==0.1.0"],
   "version": "0.2.0"
 }
