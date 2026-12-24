@@ -39,7 +39,9 @@ El asistente te solicitará tu email y contraseña de [Octopus Energy](https://o
 
 
 ## Entidades
-Una vez configurado el componente, tendrás dos entidades por cada cuenta que tengas asociada a tu email (normalmente una).
+Una vez configurado el componente, tendrás cuatro entidades por cada cuenta que tengas asociada a tu email (normalmente una),
+agrupadas en un dispositivo llamado «Octopus Energy» seguido del número de cuenta. Los nombres de las entidades se muestran
+en el idioma de Home Assistant (español o inglés).
 
 ### Solar Wallet
 La entidad Solar Wallet devuelve el valor actual de tu Solar Wallet. Este valor (en euros) estará actualizado al de tu última factura. Actualmente no se puede consultar en tiempo real.
@@ -52,6 +54,11 @@ Esta entidad devuelve el coste de tu última factura.
 
 Adicionalmente, en los atributos, están disponibles las fechas de emisión de esa factura así el periodo (inicio y final) de la misma.
 
+### Último consumo horario
+Esta entidad devuelve el consumo (en kWh) de la hora más reciente que Octopus ha publicado, que suele ser de uno o varios
+días atrás. En los atributos `start_time` y `end_time` se indica a qué hora corresponde. No es una medida en tiempo real:
+para ver el consumo hora a hora usa la estadística de consumo que el componente importa en Home Assistant.
+
 
 ## Uso
 
@@ -60,6 +67,11 @@ cuando se produzca un cambio en el atributo "Emitida" de última fáctura.
 
 
 Una forma de representar los datos sería esta:
+
+> Los identificadores de este ejemplo (`sensor.solar_wallet`, `sensor.ultima_factura_octopus`...) son los de las
+> instalaciones anteriores a la agrupación por dispositivo, que los conservan al actualizar. En una instalación nueva
+> incluyen el número de cuenta, por ejemplo `sensor.octopus_energy_a_12345678_solar_wallet` y
+> `sensor.octopus_energy_a_12345678_last_invoice`.
 
 ```yaml
 title: Octopus Spain
