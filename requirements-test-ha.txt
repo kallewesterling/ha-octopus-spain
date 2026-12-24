@@ -1,0 +1,8 @@
+# Extra requirements for the tests that run inside Home Assistant's own test
+# harness (tests/test_init.py). Install on top of requirements-test.txt:
+#   pip install -r requirements-test.txt -r requirements-test-ha.txt
+#
+# Kept separate on purpose: this pytest plugin blocks network sockets for every
+# test in the session, so the live API tests (pytest -m live) fail with it
+# installed. Use an environment without it for those.
+pytest-homeassistant-custom-component
