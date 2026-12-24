@@ -1,9 +1,6 @@
 """Balance Neto"""
 from __future__ import annotations
 
-import importlib
-
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
@@ -18,13 +15,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: OctopusSpainConfigEntry)
     entry_data = {**entry.data, **dict(entry.options)}
     coordinator = OctopusCoordinator(
         hass,
+        entry,
         email=entry_data.get(CONF_EMAIL),
         password=entry_data.get(CONF_PASSWORD),
         api_key=entry_data.get(CONF_APIKEY),
     )
-    entry.runtime_data = OctopusSpainRuntimeData(coordinator=coordinator)
 
-    await hass.async_add_executor_job(importlib.import_module, f"{__name__}.sensor")
+    # Fetch once before forwarding to the platforms. A failure here raises
+    # ConfigEntryNotReady from the integration's own setup, which is the only
+    # place Home Assistant turns it into a retry with backoff. Raised from a
+    # forwarded platform it is only logged, and the entry stays loaded with no
+    # entities.
+    await coordinator.async_config_entry_first_refresh()
+
+    entry.runtime_data = OctopusSpainRuntimeData(coordinator=coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))

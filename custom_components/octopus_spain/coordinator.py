@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta, time
 from typing import Any, Awaitable, Callable, TypeVar
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -30,6 +31,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(
         self,
         hass: HomeAssistant,
+        config_entry: ConfigEntry,
         email: str | None,
         password: str | None,
         api_key: str | None,
@@ -37,6 +39,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass=hass,
             logger=_LOGGER,
+            config_entry=config_entry,
             name="Octopus Spain",
             update_interval=timedelta(hours=UPDATE_INTERVAL),
         )
@@ -82,9 +85,10 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             await self._client_or_login(relogin=True)
         except OctopyException as err:
-            # Surface as UpdateFailed so HA marks entities unavailable and retries
-            # (and converts to ConfigEntryNotReady on the first setup) instead of
-            # silently keeping stale data / creating zero sensors.
+            # Surface as UpdateFailed so HA marks entities unavailable and retries.
+            # On the first refresh, which runs in the integration's
+            # async_setup_entry, this becomes ConfigEntryNotReady and HA retries
+            # the whole setup.
             self._client = None
             raise UpdateFailed(f"Login failed — check credentials: {err}") from err
 
