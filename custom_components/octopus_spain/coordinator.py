@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 from typing import Any, Awaitable, Callable, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -13,7 +14,8 @@ from homeassistant.util import dt as dt_util
 from octopy.aio import AsyncKrakenGraphQLClient
 from octopy.exceptions import GraphQLError, HTTPException, OctopyException
 
-from .const import UPDATE_INTERVAL
+from .auth import API_ERRORS, LoginFailure, is_rate_limited, login_failure
+from .const import HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
 from .lib.transform import parse_account_summary
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,11 +71,20 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _query(
         self, call: Callable[[AsyncKrakenGraphQLClient], Awaitable[_T]]
     ) -> _T:
-        """Run a GraphQL call, re-logging-in once if the token has expired."""
+        """Run a GraphQL call, re-logging-in once if the token has expired.
+
+        An expired token comes back as a GraphQL error, so that is the only
+        failure worth a new login and a second try. An HTTP error (429 and 5xx
+        included), a network error, a timeout and rate limiting are raised as
+        they are: repeating the request would turn one failed request into
+        three while Octopus is down or asking for fewer of them.
+        """
         client = await self._client_or_login()
         try:
             return await call(client)
-        except (GraphQLError, HTTPException):
+        except GraphQLError as err:
+            if is_rate_limited(err):
+                raise
             client = await self._client_or_login(relogin=True)
             return await call(client)
 
@@ -84,13 +95,22 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.info("OctopusCoordinator: starting data update")
         try:
             await self._client_or_login(relogin=True)
-        except OctopyException as err:
+        except API_ERRORS as err:
+            self._client = None
+            if login_failure(err) is LoginFailure.INVALID_AUTH:
+                # Trying again with the same credentials cannot work. HA stops
+                # retrying and starts the reauth flow, on the first refresh
+                # (the entry is then not set up) and on later ones alike.
+                raise ConfigEntryAuthFailed(
+                    f"Octopus Energy did not accept the sign-in details: {err}"
+                ) from err
             # Surface as UpdateFailed so HA marks entities unavailable and retries.
             # On the first refresh, which runs in the integration's
             # async_setup_entry, this becomes ConfigEntryNotReady and HA retries
             # the whole setup.
-            self._client = None
-            raise UpdateFailed(f"Login failed — check credentials: {err}") from err
+            raise UpdateFailed(
+                f"Could not sign in to Octopus Energy: {str(err) or type(err).__name__}"
+            ) from err
 
         new_data: dict[str, Any] = {}
         try:
@@ -133,7 +153,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 acc = {
                     key: value
                     for key, value in (previous.get(account) or {}).items()
-                    if key != "hourly_consumption"
+                    if key not in ("hourly_consumption", HOURLY_CONSUMPTION_DAYS)
                 }
                 _LOGGER.warning(
                     "Could not update account %s (%r); %s",
@@ -162,26 +182,34 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         for account in accounts:
             acc = summaries[account]
-            if "hourly_consumption" not in acc:
-                hourly_consumption: list[dict[str, Any]] = []
-                today = dt_util.utcnow().date()
-                day_cursor = today - timedelta(days=2)
-                while day_cursor <= today:
-                    day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
-                    day_end = day_start + timedelta(days=1)
-                    fetched = await self.async_fetch_hourly_consumption(
-                        account, day_start, day_end
-                    )
-                    _LOGGER.info(
-                        "OctopusCoordinator: account %s day %s → %d measurements",
-                        account,
-                        day_cursor,
-                        len(fetched) if fetched else 0,
-                    )
-                    if fetched:
-                        hourly_consumption.extend(fetched)
-                    day_cursor += timedelta(days=1)
-                acc["hourly_consumption"] = hourly_consumption
+            # The consumption is fetched on every update, also for an account
+            # that kept its previous values above: the three UTC days up to
+            # today, one request each. The results are kept per day as well,
+            # with None for a request that failed, so that the statistics
+            # importer can use them instead of making the same requests.
+            days: dict[date, list[dict[str, Any]] | None] = {}
+            today = dt_util.utcnow().date()
+            day_cursor = today - timedelta(days=2)
+            while day_cursor <= today:
+                day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
+                day_end = day_start + timedelta(days=1)
+                fetched = await self.async_fetch_hourly_consumption(
+                    account, day_start, day_end
+                )
+                _LOGGER.info(
+                    "OctopusCoordinator: account %s day %s → %d measurements",
+                    account,
+                    day_cursor,
+                    len(fetched) if fetched else 0,
+                )
+                days[day_cursor] = fetched
+                day_cursor += timedelta(days=1)
+            acc["hourly_consumption"] = [
+                measurement
+                for fetched in days.values()
+                for measurement in fetched or []
+            ]
+            acc[HOURLY_CONSUMPTION_DAYS] = days
 
             new_data[account] = acc
 

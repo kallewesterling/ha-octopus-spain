@@ -28,9 +28,11 @@ from custom_components.octopus_spain.const import (  # noqa: E402
 
 ACCOUNT = "A-12345678"
 LOGIN = "custom_components.octopus_spain.coordinator.AsyncKrakenGraphQLClient.login"
+# Patched to keep the statistics importer, which needs the recorder, out of
+# these tests: every import the integration starts then does nothing.
 IMPORTER_SETUP = (
-    "custom_components.octopus_spain.sensor."
-    "OctopusConsumptionStatisticsImporter.async_setup"
+    "custom_components.octopus_spain.statistics."
+    "OctopusConsumptionStatisticsImporter.async_import"
 )
 
 

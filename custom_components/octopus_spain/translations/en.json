@@ -23,32 +23,7 @@
           "auth_type": "Sign in with"
         }
       },
-      "apikey": {
-        "title": "Sign in with an API key",
-        "data": {
-          "apikey": "API key"
-        }
-      },
-      "credentials": {
-        "title": "Sign in with email and password",
-        "data": {
-          "email": "Email",
-          "password": "Password"
-        }
-      }
-    },
-    "error": {
-      "invalid_auth": "Could not sign in to Octopus Energy with these details. Check them and try again.",
-      "cannot_connect": "Could not connect to Octopus Energy.",
-      "unknown": "Unexpected error."
-    },
-    "abort": {
-      "already_configured": "This account is already configured."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
+      "reconfigure": {
         "title": "Change how you sign in",
         "data": {
           "auth_type": "Sign in with"
@@ -66,12 +41,29 @@
           "email": "Email",
           "password": "Password"
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "Octopus Energy no longer accepts the sign-in details stored for this account. Enter them again.",
+        "data": {
+          "apikey": "API key",
+          "email": "Email",
+          "password": "Password"
+        }
       }
     },
     "error": {
-      "invalid_auth": "Could not sign in to Octopus Energy with these details. Check them and try again.",
-      "cannot_connect": "Could not connect to Octopus Energy.",
-      "unknown": "Unexpected error."
+      "invalid_auth": "Octopus Energy did not accept these details. Check them and try again.",
+      "cannot_connect": "Could not reach Octopus Energy, or it did not answer. Your details may be fine: try again in a few minutes.",
+      "unknown": "Unexpected error. The Home Assistant log has the details."
+    },
+    "abort": {
+      "already_configured": "This account is already configured.",
+      "no_accounts": "The sign-in worked, but Octopus Energy lists no account for these details.",
+      "wrong_account": "These details are for a different Octopus Energy account than the one configured here. To add that account as well, add the integration again.",
+      "already_in_progress": "This account is already being set up.",
+      "reconfigure_successful": "The sign-in details have been updated.",
+      "reauth_successful": "You are signed in again."
     }
   },
   "selector": {

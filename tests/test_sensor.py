@@ -40,8 +40,8 @@ LOGIN = "custom_components.octopus_spain.coordinator.AsyncKrakenGraphQLClient.lo
 # The statistics importer is kept out of these tests. This is the only place
 # in this file that says where it lives.
 IMPORTER_SETUP = (
-    "custom_components.octopus_spain.sensor."
-    "OctopusConsumptionStatisticsImporter.async_setup"
+    "custom_components.octopus_spain.statistics."
+    "OctopusConsumptionStatisticsImporter.async_import"
 )
 
 # The sensors of an account. The unique ID of each is "<key>_<account>".

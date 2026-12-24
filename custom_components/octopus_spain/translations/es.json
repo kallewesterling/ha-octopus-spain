@@ -23,32 +23,7 @@
           "auth_type": "Iniciar sesión con"
         }
       },
-      "apikey": {
-        "title": "Iniciar sesión con una clave API",
-        "data": {
-          "apikey": "Clave API"
-        }
-      },
-      "credentials": {
-        "title": "Iniciar sesión con correo electrónico y contraseña",
-        "data": {
-          "email": "Correo electrónico",
-          "password": "Contraseña"
-        }
-      }
-    },
-    "error": {
-      "invalid_auth": "No se ha podido iniciar sesión en Octopus Energy con estos datos. Revísalos e inténtalo de nuevo.",
-      "cannot_connect": "No se ha podido conectar con Octopus Energy.",
-      "unknown": "Error inesperado."
-    },
-    "abort": {
-      "already_configured": "Esta cuenta ya está configurada."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
+      "reconfigure": {
         "title": "Cambiar la forma de iniciar sesión",
         "data": {
           "auth_type": "Iniciar sesión con"
@@ -66,12 +41,29 @@
           "email": "Correo electrónico",
           "password": "Contraseña"
         }
+      },
+      "reauth_confirm": {
+        "title": "Volver a iniciar sesión",
+        "description": "Octopus Energy ya no acepta los datos de inicio de sesión guardados para esta cuenta. Vuelve a introducirlos.",
+        "data": {
+          "apikey": "Clave API",
+          "email": "Correo electrónico",
+          "password": "Contraseña"
+        }
       }
     },
     "error": {
-      "invalid_auth": "No se ha podido iniciar sesión en Octopus Energy con estos datos. Revísalos e inténtalo de nuevo.",
-      "cannot_connect": "No se ha podido conectar con Octopus Energy.",
-      "unknown": "Error inesperado."
+      "invalid_auth": "Octopus Energy no ha aceptado estos datos. Revísalos e inténtalo de nuevo.",
+      "cannot_connect": "No se ha podido conectar con Octopus Energy o no ha respondido. Puede que tus datos sean correctos: inténtalo de nuevo en unos minutos.",
+      "unknown": "Error inesperado. Los detalles están en el registro de Home Assistant."
+    },
+    "abort": {
+      "already_configured": "Esta cuenta ya está configurada.",
+      "no_accounts": "Se ha iniciado sesión, pero Octopus Energy no muestra ninguna cuenta para estos datos.",
+      "wrong_account": "Estos datos son de otra cuenta de Octopus Energy, no de la que está configurada aquí. Para añadir también esa cuenta, vuelve a añadir la integración.",
+      "already_in_progress": "Esta cuenta ya se está configurando.",
+      "reconfigure_successful": "Se han actualizado los datos de inicio de sesión.",
+      "reauth_successful": "Has vuelto a iniciar sesión."
     }
   },
   "selector": {
