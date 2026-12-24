@@ -41,8 +41,8 @@ async def async_setup_entry(
     entry: OctopusSpainConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    # The first refresh has already run in the integration's async_setup_entry.
     coordinator = entry.runtime_data.coordinator
-    await coordinator.async_config_entry_first_refresh()
 
     sensors = []
     accounts = list(coordinator.data)
