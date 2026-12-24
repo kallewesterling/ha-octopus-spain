@@ -20,6 +20,7 @@ from .const import (
 )
 from .coordinator import OctopusCoordinator
 from .runtime import OctopusSpainRuntimeData, OctopusSpainConfigEntry
+from .statistics import async_setup_statistics
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OctopusSpainConfigEntry)
 
     entry.runtime_data = OctopusSpainRuntimeData(coordinator=coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Starts the imports as background tasks; setup does not wait for them.
+    async_setup_statistics(hass, entry)
     return True
 
 
