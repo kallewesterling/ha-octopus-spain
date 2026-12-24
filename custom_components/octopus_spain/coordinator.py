@@ -103,19 +103,65 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not accounts:
             _LOGGER.warning("OctopusCoordinator: no accounts returned by API")
 
+        # Last known values per account; self.data is None until the first
+        # successful update.
+        previous: dict[str, Any] = self.data or {}
+        summaries: dict[str, dict[str, Any]] = {}
+        updated = 0
+        last_error: Exception | None = None
         for account in accounts:
             try:
                 raw = await self._query(lambda c, a=account: c.account_summary(a))
                 acc = parse_account_summary(raw)
-            except OctopyException as err:
-                _LOGGER.exception("Failed to fetch account data for %s: %s", account, err)
-                acc = {}
+            except (
+                OctopyException,
+                # octopy does not wrap a request that runs into its timeout.
+                TimeoutError,
+                # A payload of an unexpected shape, from octopy or the parser.
+                # One odd account must not abort the update for the others.
+                KeyError,
+                TypeError,
+                ValueError,
+                AttributeError,
+            ) as err:
+                last_error = err
+                # Keep the last known values rather than blanking the sensors.
+                # The consumption is left out so that it is fetched again below
+                # like on any other update, and not frozen at its old value.
+                # On the first update there is nothing to keep: the account is
+                # still listed, so that its entities are created.
+                acc = {
+                    key: value
+                    for key, value in (previous.get(account) or {}).items()
+                    if key != "hourly_consumption"
+                }
+                _LOGGER.warning(
+                    "Could not update account %s (%r); %s",
+                    account,
+                    err,
+                    "keeping its previous values"
+                    if acc
+                    else "it has no previous values yet",
+                )
+            else:
+                updated += 1
             _LOGGER.info(
                 "OctopusCoordinator: account %s data keys=%s",
                 account,
                 list(acc.keys()) if acc else "(empty)",
             )
+            summaries[account] = acc
 
+        if summaries and not updated:
+            # Nothing new was learnt. Failing the update keeps self.data as it
+            # is and marks the entities unavailable until an update works.
+            raise UpdateFailed(
+                f"Could not update any of {len(summaries)} account(s); "
+                f"last error: {last_error!r}"
+            ) from last_error
+
+        for account in accounts:
+            acc = summaries[account]
             if "hourly_consumption" not in acc:
                 hourly_consumption: list[dict[str, Any]] = []
                 today = dt_util.utcnow().date()
