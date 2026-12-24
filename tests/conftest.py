@@ -1,29 +1,9 @@
 import os
 
-import aiohttp
 import pytest
 from dotenv import load_dotenv
 
 load_dotenv(".env.test")
-
-
-@pytest.fixture(autouse=True, scope="session")
-def patch_aiohttp_dns():
-    """Force aiohttp to use the stdlib threaded resolver.
-
-    aiodns has a signature incompatibility with Python 3.12 that breaks DNS
-    resolution in tests. When aiodns is present aiohttp picks it up automatically,
-    so we patch TCPConnector.__init__ to always inject ThreadedResolver instead.
-    """
-    original_init = aiohttp.TCPConnector.__init__
-
-    def _patched_init(self, *args, **kwargs):
-        kwargs.setdefault("resolver", aiohttp.ThreadedResolver())
-        original_init(self, *args, **kwargs)
-
-    aiohttp.TCPConnector.__init__ = _patched_init
-    yield
-    aiohttp.TCPConnector.__init__ = original_init
 
 
 def _live_config():
