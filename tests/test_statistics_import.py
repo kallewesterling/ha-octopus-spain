@@ -77,14 +77,19 @@ class FakeClient:
         ]
 
 
+@pytest.fixture(autouse=True)
+def _recorder_before_hass(recorder_mock):
+    """Home Assistant's test recorder has to be set up before ``hass``."""
+
+
 @pytest.fixture
 def client() -> FakeClient:
     return FakeClient()
 
 
 @pytest.fixture
-def coordinator(recorder_mock, hass: HomeAssistant, client: FakeClient):
-    """A real coordinator talking to the fake client. The recorder starts first."""
+def coordinator(hass: HomeAssistant, client: FakeClient):
+    """A real coordinator talking to the fake client."""
     entry = MockConfigEntry(domain=DOMAIN, data={})
     entry.add_to_hass(hass)
     coordinator = OctopusCoordinator(
