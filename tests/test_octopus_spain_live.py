@@ -5,10 +5,15 @@ Skipped automatically unless credentials are present in .env.test. Copy
 
 Run only live tests:    pytest -m live -v
 Run only unit tests:    pytest -m "not live" -v
+
+The live tests need network access, so run them in an environment without
+pytest-homeassistant-custom-component (requirements-test.txt only): that
+plugin blocks sockets for the whole test session.
 """
 
 from datetime import UTC, datetime, timedelta
 
+import aiohttp
 import pytest
 
 # Needs the octopy async client; skip cleanly if the [async] extra is absent.
@@ -23,16 +28,29 @@ from custom_components.octopus_spain.lib.transform import (  # noqa: E402
 pytestmark = pytest.mark.live
 
 
-@pytest.fixture(scope="session")
+# The two fixtures below are made for each test, not once per session. Every
+# test runs on an event loop of its own, and an aiohttp session only works on
+# the loop it was made on: a client shared by the whole session fails, from the
+# second test that sends a request, with "Timeout context manager should be
+# used inside a task". A login per test is a handful of extra requests.
+
+
+@pytest.fixture
 async def authed_client(live_config):
-    """Log in once and return the authenticated async client."""
-    client = await AsyncKrakenGraphQLClient.login(country=COUNTRY, **live_config)
-    assert client.token, "Login failed — check credentials in .env.test"
-    yield client
-    await client.close()
+    """A client logged in for this test, on this test's event loop."""
+    # aiohttp picks aiodns when it is installed, and Home Assistant installs
+    # it. The stdlib resolver avoids depending on that pairing working; it is
+    # set on this session only, not on every connector in the test run.
+    connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
+    async with aiohttp.ClientSession(connector=connector) as session:
+        client = await AsyncKrakenGraphQLClient.login(
+            country=COUNTRY, session=session, **live_config
+        )
+        assert client.token, "Login failed — check credentials in .env.test"
+        yield client
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 async def accounts(authed_client):
     accs = await authed_client.account_numbers()
     assert accs, "No accounts returned from API"
