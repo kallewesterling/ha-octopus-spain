@@ -1,4 +1,4 @@
-"""Config flow (new account and reconfigure), run through Home Assistant's harness.
+"""Config flow (new account, reconfigure, reauth), run in Home Assistant's harness.
 
 Needs ``pytest-homeassistant-custom-component`` (see requirements-test-ha.txt);
 skipped when it is not installed.
@@ -8,9 +8,11 @@ translation files, so the checks at the bottom of this file do that.
 """
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,7 +25,11 @@ from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.helpers import translation  # noqa: E402
-from octopy.exceptions import OctopyException  # noqa: E402
+from octopy.exceptions import (  # noqa: E402
+    GraphQLError,
+    HTTPException,
+    OctopyException,
+)
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
@@ -45,6 +51,7 @@ from custom_components.octopus_spain.const import (  # noqa: E402
 )
 
 LOGIN = "custom_components.octopus_spain.config_flow.AsyncKrakenGraphQLClient.login"
+FLOW_LOGGER = "custom_components.octopus_spain.config_flow"
 SETUP_ENTRY = "custom_components.octopus_spain.async_setup_entry"
 UNLOAD_ENTRY = "custom_components.octopus_spain.async_unload_entry"
 
@@ -106,7 +113,15 @@ def _login(*accounts: str) -> AsyncMock:
 
 
 def _rejected_login() -> AsyncMock:
-    return AsyncMock(side_effect=OctopyException("rejected"))
+    """A login that Octopus answers with GraphQL errors: credentials refused."""
+    return AsyncMock(side_effect=GraphQLError("Invalid data."))
+
+
+def _http_error(status: int, reason: str) -> HTTPException:
+    """The error octopy raises for an HTTP status of 400 or above."""
+    return HTTPException(
+        SimpleNamespace(status_code=status, reason=reason, json=lambda: {})
+    )
 
 
 @contextmanager
@@ -386,6 +401,104 @@ async def test_user_flow_does_not_send_a_rejected_secret_back(
         assert _prefilled(result) == expected
 
 
+@uses_custom_integrations
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        pytest.param(GraphQLError("Invalid data."), "invalid_auth", id="refused"),
+        pytest.param(
+            OctopyException("Network error to https://example.invalid: down"),
+            "cannot_connect",
+            id="network-error",
+        ),
+        pytest.param(TimeoutError(), "cannot_connect", id="timeout"),
+        pytest.param(
+            _http_error(429, "Too Many Requests"), "cannot_connect", id="http-429"
+        ),
+        pytest.param(
+            _http_error(503, "Service Unavailable"), "cannot_connect", id="http-503"
+        ),
+        # Octopus reports rate limiting as a GraphQL error, like a refusal.
+        pytest.param(
+            GraphQLError("Too many requests."), "cannot_connect", id="rate-limited"
+        ),
+        pytest.param(RuntimeError("boom"), "unknown", id="unexpected"),
+    ],
+)
+@pytest.mark.parametrize(("auth_type", "step_id", "user_input"), SIGN_IN_METHODS)
+async def test_user_flow_tells_failures_apart(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    auth_type: str,
+    step_id: str,
+    user_input: dict[str, str],
+    failure: Exception,
+    error: str,
+) -> None:
+    """Only refused credentials are reported as such; a retry can succeed."""
+    flow_id = await _start_user_flow(hass, auth_type, step_id)
+
+    with patch(LOGIN, AsyncMock(side_effect=failure)):
+        result = await hass.config_entries.flow.async_configure(flow_id, user_input)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == step_id
+    assert result["errors"] == {"base": error}
+    assert error in ERRORS
+    assert hass.config_entries.async_entries(DOMAIN) == []
+    # Only the failure nobody expected is logged as an error, with its traceback.
+    logged = [
+        record
+        for record in caplog.records
+        if record.name == FLOW_LOGGER and record.levelno >= logging.WARNING
+    ]
+    if error == "unknown":
+        assert len(logged) == 1
+        assert logged[0].exc_info is not None
+        assert logged[0].exc_info[1] is failure
+    else:
+        assert logged == []
+
+    with (
+        patch(LOGIN, _login(ACCOUNT)),
+        patch(SETUP_ENTRY, AsyncMock(return_value=True)),
+    ):
+        result = await hass.config_entries.flow.async_configure(flow_id, user_input)
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+@uses_custom_integrations
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        # The login worked, so this is not about the credentials.
+        pytest.param(GraphQLError("Unknown field."), "cannot_connect", id="graphql"),
+        pytest.param(TimeoutError(), "cannot_connect", id="timeout"),
+        pytest.param(
+            _http_error(503, "Service Unavailable"), "cannot_connect", id="http-503"
+        ),
+        pytest.param(RuntimeError("boom"), "unknown", id="unexpected"),
+    ],
+)
+async def test_user_flow_reports_a_failed_account_list(
+    hass: HomeAssistant, failure: Exception, error: str
+) -> None:
+    """A failure after the login is never reported as refused credentials."""
+    flow_id = await _start_user_flow(hass, "api_key", "apikey")
+    login = _login()
+    login.return_value.account_numbers.side_effect = failure
+
+    with patch(LOGIN, login):
+        result = await hass.config_entries.flow.async_configure(flow_id, API_KEY_INPUT)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "apikey"
+    assert result["errors"] == {"base": error}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
 # --- Reconfigure -------------------------------------------------------------
 
 
@@ -614,6 +727,117 @@ async def test_reconfigure_invalid_auth(hass: HomeAssistant) -> None:
     assert dict(entry.data) == _data("api_key", **API_KEY_INPUT)
 
 
+# --- Reauth ------------------------------------------------------------------
+#
+# Home Assistant starts this flow when a login is refused (test_auth_failures.py).
+# It asks for the secret of the sign-in method the entry uses.
+
+
+@uses_custom_integrations
+@pytest.mark.parametrize(("auth_type", "step_id", "stored"), SIGN_IN_METHODS)
+async def test_reauth_asks_for_the_stored_method_without_secrets(
+    hass: HomeAssistant, auth_type: str, step_id: str, stored: dict[str, str]
+) -> None:
+    """The form has the fields of the stored method, and only the email filled in."""
+    entry = _entry(auth_type, **stored)
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert not result["errors"]
+    assert {str(field) for field in result["data_schema"].schema} == set(stored)
+    stored_email = {k: v for k, v in stored.items() if k == CONF_EMAIL}
+    assert _prefilled(result) == stored_email
+
+    # A rejected sign-in shows the form again, still without a secret.
+    new_input = NEW_INPUT[step_id]
+    with patch(LOGIN, _rejected_login()):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], new_input
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_auth"}
+    typed_email = {k: v for k, v in new_input.items() if k == CONF_EMAIL}
+    assert _prefilled(result) == typed_email
+    assert dict(entry.data) == _data(auth_type, **stored)
+
+
+@uses_custom_integrations
+@pytest.mark.parametrize(("auth_type", "step_id", "stored"), SIGN_IN_METHODS)
+async def test_reauth_saves_the_secret_and_reloads_once(
+    hass: HomeAssistant, auth_type: str, step_id: str, stored: dict[str, str]
+) -> None:
+    """A sign-in that works again replaces the data; one reload follows."""
+    new_input = NEW_INPUT[step_id]
+    entry = _entry(auth_type, **stored)
+
+    with _mocked_setup() as (setup_entry, unload_entry):
+        await _set_up(hass, entry)
+
+        result = await entry.start_reauth_flow(hass)
+        with patch(LOGIN, _login(ACCOUNT)) as login:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], new_input
+            )
+            await hass.async_block_till_done()
+
+        _assert_aborted(result, "reauth_successful")
+        login.assert_awaited_once()
+        assert login.await_args.kwargs["api_key"] == new_input.get(CONF_APIKEY)
+        assert login.await_args.kwargs["email"] == new_input.get(CONF_EMAIL)
+        assert login.await_args.kwargs["password"] == new_input.get(CONF_PASSWORD)
+
+        assert dict(entry.data) == _data(auth_type, **new_input)
+        assert entry.unique_id == ACCOUNT
+        assert entry.state is ConfigEntryState.LOADED
+        assert unload_entry.await_count == 1
+        assert setup_entry.await_count == 2
+
+
+@uses_custom_integrations
+async def test_reauth_refuses_a_different_account(hass: HomeAssistant) -> None:
+    """A sign-in for another account changes nothing and reloads nothing."""
+    entry = _entry("credentials", **CREDENTIALS_INPUT)
+
+    with _mocked_setup() as (setup_entry, unload_entry):
+        await _set_up(hass, entry)
+
+        result = await entry.start_reauth_flow(hass)
+        with patch(LOGIN, _login(OTHER)):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], NEW_INPUT["credentials"]
+            )
+            await hass.async_block_till_done()
+
+        _assert_aborted(result, "wrong_account")
+        assert dict(entry.data) == _data("credentials", **CREDENTIALS_INPUT)
+        assert entry.unique_id == ACCOUNT
+        assert unload_entry.await_count == 0
+        assert setup_entry.await_count == 1
+
+
+@uses_custom_integrations
+async def test_reauth_reports_a_connection_problem(hass: HomeAssistant) -> None:
+    """A failure that is not about the credentials is not reported as one."""
+    entry = _entry("api_key", **API_KEY_INPUT)
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    with patch(LOGIN, AsyncMock(side_effect=TimeoutError())):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], NEW_INPUT["apikey"]
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert dict(entry.data) == _data("api_key", **API_KEY_INPUT)
+
+
 # --- Translation files -------------------------------------------------------
 #
 # These keep the two languages, and the flow code, from drifting apart again.
@@ -632,12 +856,17 @@ STEP_SCHEMAS = {
     "reconfigure": _auth_schema,
     "apikey": _api_key_schema,
     "credentials": _credentials_schema,
+    # Shows one form or the other, depending on the entry.
+    "reauth_confirm": lambda: _api_key_schema().extend(_credentials_schema().schema),
 }
+
+# Steps that show no form of their own and so need no texts.
+STEPS_WITHOUT_FORM = {"reauth"}
 
 ERRORS = ["invalid_auth", "cannot_connect", "unknown"]
 
 # Every reason the flow can end with instead of an entry. The flow tests above
-# check each reason they see against this list. The last two are raised by
+# check each reason they see against this list. The last three are raised by
 # Home Assistant; releases before it had its own texts for them take them from
 # the integration.
 ABORTS = [
@@ -646,6 +875,7 @@ ABORTS = [
     "wrong_account",
     "already_in_progress",
     "reconfigure_successful",
+    "reauth_successful",
 ]
 
 
@@ -679,7 +909,14 @@ def _is_text(value: object) -> bool:
 
 def test_flow_class_defines_the_expected_steps() -> None:
     """The step lookup used by the tests below finds the real steps."""
-    assert _step_ids(ConfigFlow) == {"user", "reconfigure", "apikey", "credentials"}
+    assert _step_ids(ConfigFlow) == {
+        "user",
+        "reconfigure",
+        "apikey",
+        "credentials",
+        "reauth",
+        "reauth_confirm",
+    }
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -688,7 +925,8 @@ def test_every_step_and_field_has_a_text(language: str) -> None:
     config = _load(language)["config"]
 
     steps = config["step"]
-    for step_id in _step_ids(ConfigFlow):
+    step_ids = _step_ids(ConfigFlow) - STEPS_WITHOUT_FORM
+    for step_id in step_ids:
         assert step_id in STEP_SCHEMAS, f"add step {step_id!r} to STEP_SCHEMAS"
         where = f"{language}.json: config.step.{step_id}"
         assert step_id in steps, f"{where} is missing"
@@ -697,7 +935,7 @@ def test_every_step_and_field_has_a_text(language: str) -> None:
         labels = steps[step_id].get("data", {})
         for field in STEP_SCHEMAS[step_id]().schema:
             assert _is_text(labels.get(str(field))), f"{where}.data.{field} is missing"
-    assert set(steps) == _step_ids(ConfigFlow), "texts for steps that do not exist"
+    assert set(steps) == step_ids, "texts for steps that do not exist"
 
     for error in ERRORS:
         assert _is_text(config["error"].get(error)), (
