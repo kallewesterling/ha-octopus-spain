@@ -6,6 +6,7 @@ cannot separate them). Entity unique IDs and statistic IDs are built from the
 account number alone, so an account must not be in two entries: entries are
 compared account by account, not only by their whole unique ID.
 """
+
 from __future__ import annotations
 
 from collections.abc import Iterable

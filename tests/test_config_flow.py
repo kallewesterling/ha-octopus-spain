@@ -398,9 +398,7 @@ async def test_user_flow_does_not_send_a_rejected_secret_back(
 
     for _ in range(2):
         with patch(LOGIN, _rejected_login()):
-            result = await hass.config_entries.flow.async_configure(
-                flow_id, user_input
-            )
+            result = await hass.config_entries.flow.async_configure(flow_id, user_input)
 
         assert result["errors"] == {"base": "invalid_auth"}
         assert _prefilled(result) == expected
@@ -582,9 +580,7 @@ async def test_reconfigure_forms_do_not_contain_a_secret(
         )
     assert result["step_id"] == new_step_id
     assert result["errors"] == {"base": "invalid_auth"}
-    typed_email = {
-        k: v for k, v in NEW_INPUT[new_step_id].items() if k == CONF_EMAIL
-    }
+    typed_email = {k: v for k, v in NEW_INPUT[new_step_id].items() if k == CONF_EMAIL}
     assert _prefilled(result) == typed_email
     assert not SECRETS & set(_prefilled(result).values())
 
@@ -608,9 +604,7 @@ async def test_reconfigure_saves_the_sign_in_and_reloads_once(
         await _set_up(hass, entry)
         assert setup_entry.await_count == 1
 
-        flow_id = await _start_reconfigure_flow(
-            hass, entry, new_auth_type, new_step_id
-        )
+        flow_id = await _start_reconfigure_flow(hass, entry, new_auth_type, new_step_id)
         with patch(LOGIN, _login(ACCOUNT)) as login:
             result = await hass.config_entries.flow.async_configure(flow_id, new_input)
             await hass.async_block_till_done()
@@ -906,7 +900,9 @@ def _step_ids(flow_class: type) -> set[str]:
     """Step IDs a flow class defines itself (not the ones it inherits)."""
     prefix = "async_step_"
     return {
-        name.removeprefix(prefix) for name in vars(flow_class) if name.startswith(prefix)
+        name.removeprefix(prefix)
+        for name in vars(flow_class)
+        if name.startswith(prefix)
     }
 
 

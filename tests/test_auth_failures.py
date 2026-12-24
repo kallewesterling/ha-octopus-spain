@@ -64,9 +64,7 @@ def _http_error(status: int, reason: str) -> HTTPException:
 
 # What octopy raises for the two answers Octopus gave to made-up credentials.
 REFUSALS = [
-    pytest.param(
-        octopy_error(REFUSED_EMAIL_AND_PASSWORD), id="email-and-password"
-    ),
+    pytest.param(octopy_error(REFUSED_EMAIL_AND_PASSWORD), id="email-and-password"),
     pytest.param(octopy_error(REFUSED_API_KEY), id="api-key"),
 ]
 
@@ -81,9 +79,7 @@ CONNECTION_PROBLEMS = [
     pytest.param(TimeoutError(), id="timeout"),
     pytest.param(_http_error(429, "Too Many Requests"), id="http-429"),
     pytest.param(_http_error(503, "Service Unavailable"), id="http-503"),
-    pytest.param(
-        OctopyException("obtainKrakenToken returned no token"), id="no-token"
-    ),
+    pytest.param(OctopyException("obtainKrakenToken returned no token"), id="no-token"),
     pytest.param(GraphQLError("Too many requests."), id="rate-limited"),
 ]
 

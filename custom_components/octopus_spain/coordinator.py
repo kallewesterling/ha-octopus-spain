@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta, time
-from typing import Any, Awaitable, Callable, TypeVar
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime, time, timedelta
+from typing import Any, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -10,9 +11,8 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-
 from octopy.aio import AsyncKrakenGraphQLClient
-from octopy.exceptions import GraphQLError, HTTPException, OctopyException
+from octopy.exceptions import GraphQLError, OctopyException
 
 from .auth import API_ERRORS, LoginFailure, is_rate_limited, login_failure
 from .const import COUNTRY, HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL

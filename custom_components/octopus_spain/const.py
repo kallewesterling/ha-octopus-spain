@@ -1,4 +1,5 @@
 """Constants for Octopus Energy Spain."""
+
 from datetime import timedelta
 from typing import Final
 

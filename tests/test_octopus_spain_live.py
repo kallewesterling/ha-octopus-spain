@@ -7,7 +7,7 @@ Run only live tests:    pytest -m live -v
 Run only unit tests:    pytest -m "not live" -v
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -76,7 +76,7 @@ class TestLiveAccount:
 
 class TestLiveHourlyConsumption:
     async def test_returns_list(self, authed_client, accounts):
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         start = end - timedelta(days=2)
         result = await authed_client.hourly_consumption(accounts[0], start, end)
 

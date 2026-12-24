@@ -1,7 +1,8 @@
 import logging
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,

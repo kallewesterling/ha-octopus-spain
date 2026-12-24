@@ -18,6 +18,7 @@ Assumed, not observed: that real credentials which stop working (a changed
 password, a revoked API key) are refused in the same way, and what Octopus
 says when it rate limits a request (see ``_RATE_LIMITED``).
 """
+
 from __future__ import annotations
 
 from enum import Enum

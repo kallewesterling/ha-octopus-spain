@@ -41,9 +41,7 @@ STATISTICS_LOOKBACK_INTERVAL = timedelta(hours=24)
 
 
 @callback
-def async_setup_statistics(
-    hass: HomeAssistant, entry: OctopusSpainConfigEntry
-) -> None:
+def async_setup_statistics(hass: HomeAssistant, entry: OctopusSpainConfigEntry) -> None:
     """Import the statistics of every account, now and after each update.
 
     Call it once the coordinator has data. It returns at once; the imports run
@@ -181,9 +179,7 @@ class OctopusConsumptionStatisticsImporter:
 
         if not_before is not None:
             readings = {
-                start: value
-                for start, value in readings.items()
-                if start >= not_before
+                start: value for start, value in readings.items() if start >= not_before
             }
 
         if skipped:
@@ -221,7 +217,9 @@ class OctopusConsumptionStatisticsImporter:
             len(readings),
             len(existing),
             len(statistics),
-            "" if failed_day is None else f"; request for {failed_day} failed, will retry",
+            ""
+            if failed_day is None
+            else f"; request for {failed_day} failed, will retry",
         )
 
     async def _async_existing_rows(
