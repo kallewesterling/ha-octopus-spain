@@ -1,7 +1,6 @@
+import asyncio
 import logging
-from inspect import iscoroutinefunction
-from datetime import datetime, date, time, timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import datetime, time, timedelta
 from typing import Any, Mapping, Callable
 
 from homeassistant.components.sensor import (
@@ -24,16 +23,21 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
+    statistics_during_period,
 )
-try:
-    from homeassistant.components.recorder.statistics import STATISTIC_SUM
-except ImportError:  # pragma: no cover - fallback if constant missing
-    STATISTIC_SUM = "sum"
 from .const import DOMAIN
 from .coordinator import OctopusCoordinator
+from .lib.consumption import build_statistics, parse_measurements
 from .runtime import OctopusSpainConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# How far back from the newest stored hour the importer re-reads the API, to
+# pick up hours that were published late or corrected afterwards.
+STATISTICS_LOOKBACK_DAYS = 10
+# The look-back costs one request per day, so it runs once in this interval.
+# Other runs only re-read from the day of the newest stored hour.
+STATISTICS_LOOKBACK_INTERVAL = timedelta(hours=24)
 
 
 async def async_setup_entry(
@@ -214,7 +218,13 @@ class OctopusConsumption(CoordinatorEntity[OctopusCoordinator], SensorEntity):
 
 
 class OctopusConsumptionStatisticsImporter:
-    """Process coordinator data to feed historical consumption into statistics."""
+    """Feed hourly consumption from the API into long-term statistics.
+
+    Each run re-reads the API for a stretch of days ending today and brings the
+    stored rows in line with it, so hours that arrive late or are corrected are
+    not lost. A run never imports past a day whose request failed: it stops
+    there and the next run starts from the same place.
+    """
 
     def __init__(
         self,
@@ -230,6 +240,8 @@ class OctopusConsumptionStatisticsImporter:
         self._statistic_id = f"{DOMAIN}:energy_consumption_{safe_account}"
         self._name = "Consumo Electrico" if single else f"Consumo Electrico ({account})"
         self._remove_listener: Callable[[], None] | None = None
+        self._lock = asyncio.Lock()
+        self._last_lookback: datetime | None = None
 
     async def async_setup(self) -> None:
         """Run an initial sync and subscribe to coordinator updates."""
@@ -248,174 +260,67 @@ class OctopusConsumptionStatisticsImporter:
 
     async def _async_process_update(self) -> None:
         prefix = f"OctopusConsumptionStats[{self._account}]"
-        try:
-            measurements_raw = self._coordinator.data[self._account].get("hourly_consumption", [])
-            meas_count = len(measurements_raw) if isinstance(measurements_raw, list) else "unknown"
-            _LOGGER.debug(
-                "%s: fetched hourly measurements count=%s type=%s",
-                prefix,
-                meas_count,
-                type(measurements_raw).__name__,
-            )
-
-            _LOGGER.debug(
-                "%s: requesting last statistics statistic_id=%s",
-                prefix,
-                self._statistic_id,
-            )
-            last = await get_instance(self._hass).async_add_executor_job(
-                get_last_statistics,
-                self._hass,
-                1,
-                self._statistic_id,
-                True,
-                {STATISTIC_SUM},
-            )
-            _LOGGER.debug("%s: last statistics response=%s", prefix, last)
-
-            last_points = last.get(self._statistic_id)
-            last_start = None
-            last_sum = 0.0
-            if last_points:
-                last_point = last_points[-1]
-
-                last_start_raw = last_point.get("start")
-                if isinstance(last_start_raw, (int, float)):
-                    last_start = dt_util.utc_from_timestamp(last_start_raw)
-                elif isinstance(last_start_raw, str):
-                    parsed_start = dt_util.parse_datetime(last_start_raw)
-                    if parsed_start is not None:
-                        last_start = dt_util.as_utc(parsed_start)
-                elif isinstance(last_start_raw, datetime):
-                    if last_start_raw.tzinfo is None:
-                        last_start = last_start_raw.replace(tzinfo=dt_util.UTC)
-                    else:
-                        last_start = dt_util.as_utc(last_start_raw)
-
-                last_sum_raw = last_point.get("sum")
-                if last_sum_raw is None:
-                    last_sum_raw = last_point.get("state")
-                try:
-                    last_sum = float(last_sum_raw or 0.0)
-                except (TypeError, ValueError):
-                    last_sum = 0.0
-
-                if last_point.get("sum") is None and last_point.get("state") is None:
-                    _LOGGER.debug(
-                        "%s: last statistics point lacks sum/state, re-importing from start",
-                        prefix,
-                    )
-                    last_start = None
-                    last_sum = 0.0
-
-                _LOGGER.debug(
-                    "%s: last statistics point start=%s last_sum=%s",
-                    prefix,
-                    last_start,
-                    last_sum,
-                )
-            else:
-                _LOGGER.debug("%s: no existing statistics found, starting fresh", prefix)
-
-            now_utc = dt_util.utcnow()
-            today_utc = now_utc.date()
-
-            if last_start is None:
-                fetch_start_day = now_utc.replace(
-                    day=1, hour=0, minute=0, second=0, microsecond=0
-                ).date()
-            else:
-                fetch_start_day = (last_start + timedelta(hours=1)).date()
-
-            keep_from_utc = datetime.combine(fetch_start_day, time.min, dt_util.UTC)
-
-            def _parse_dt(dt_str: str):
-                dt = dt_util.parse_datetime(dt_str)
-                if dt is None:
-                    return None
-                return dt_util.as_utc(dt)
-
-            measurements_by_start: dict[datetime, Any] = {}
-            skipped_seed_unparsed = 0
-            skipped_seed_before_window = 0
-            if isinstance(measurements_raw, list):
-                for item in measurements_raw:
-                    start_at = item.get("startAt")
-                    if not start_at:
-                        continue
-                    start_utc = _parse_dt(start_at)
-                    if start_utc is None:
-                        skipped_seed_unparsed += 1
-                        continue
-                    if start_utc < keep_from_utc:
-                        skipped_seed_before_window += 1
-                        continue
-                    measurements_by_start[start_utc] = item
-
-            additional_count = 0
-            fetched_days: list[date] = []
-            skipped_additional_unparsed = 0
-            skipped_additional_missing = 0
-
-            if fetch_start_day <= today_utc:
-                day_cursor = fetch_start_day
-                while day_cursor <= today_utc:
-                    day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
-                    day_end = day_start + timedelta(days=1)
-                    fetched_days.append(day_cursor)
-                    fetched = await self._coordinator.async_fetch_hourly_consumption(
-                        self._account,
-                        day_start,
-                        day_end,
-                    )
-                    if not fetched:
-                        _LOGGER.debug(
-                            "%s: fetched 0 measurements for day %s",
-                            prefix,
-                            day_cursor,
-                        )
-                    else:
-                        additional_count += len(fetched)
-                        for item in fetched:
-                            start_at = item.get("startAt")
-                            if not start_at:
-                                skipped_additional_missing += 1
-                                continue
-                            start_utc = _parse_dt(start_at)
-                            if start_utc is None:
-                                skipped_additional_unparsed += 1
-                                continue
-                            if start_utc < keep_from_utc:
-                                continue
-                            measurements_by_start[start_utc] = item
-                    day_cursor += timedelta(days=1)
-            else:
-                _LOGGER.debug(
-                    "%s: no additional days to fetch (fetch_start_day=%s today=%s)",
-                    prefix,
-                    fetch_start_day,
-                    today_utc,
+        if self._lock.locked():
+            # Every run re-reads its whole window, so the one in progress
+            # already covers whatever this one would have done.
+            _LOGGER.debug("%s: import already running, skipping", prefix)
+            return
+        async with self._lock:
+            try:
+                await self._async_import(prefix)
+            except Exception as err:  # pylint: disable=broad-except
+                _LOGGER.exception(
+                    "%s: error importing consumption statistics: %s", prefix, err
                 )
 
-            total_measurements = len(measurements_by_start)
-            _LOGGER.debug(
-                "%s: consolidated measurements total=%s additional=%s fetched_days=%s seed_skipped_before=%s seed_skipped_unparsed=%s fetched_skipped_unparsed=%s fetched_skipped_missing=%s",
-                prefix,
-                total_measurements,
-                additional_count,
-                fetched_days,
-                skipped_seed_before_window,
-                skipped_seed_unparsed,
-                skipped_additional_unparsed,
-                skipped_additional_missing,
-            )
-            if not measurements_by_start:
-                _LOGGER.debug(
-                    "%s: no hourly consumption data available after consolidation",
-                    prefix,
-                )
-                return
+    async def _async_import(self, prefix: str) -> None:
+        now = dt_util.utcnow()
+        today = now.date()
+        lookback = (
+            self._last_lookback is None
+            or now - self._last_lookback >= STATISTICS_LOOKBACK_INTERVAL
+        )
 
+        existing = await self._async_existing_rows(
+            STATISTICS_LOOKBACK_DAYS if lookback else 0
+        )
+        if existing:
+            # The first stored row in the window is the anchor the sums are
+            # rebuilt from, so its day is where the API is read from.
+            day = existing[0][0].date()
+        else:
+            # Nothing stored yet: backfill the current month.
+            day = today.replace(day=1)
+        first_day = day
+
+        readings: dict[datetime, float] = {}
+        skipped = 0
+        failed_day = None
+        while day <= today:
+            day_start = datetime.combine(day, time.min, dt_util.UTC)
+            fetched = await self._coordinator.async_fetch_hourly_consumption(
+                self._account, day_start, day_start + timedelta(days=1)
+            )
+            if fetched is None:
+                # Importing later days would move the newest stored hour past
+                # this one, and it would never be asked for again.
+                failed_day = day
+                break
+            parsed, bad = parse_measurements(fetched)
+            readings.update(parsed)
+            skipped += bad
+            day += timedelta(days=1)
+
+        if skipped:
+            _LOGGER.warning(
+                "%s: skipped %d measurement(s) with a missing or off-the-hour "
+                "start, or a non-numeric value",
+                prefix,
+                skipped,
+            )
+
+        statistics = build_statistics(readings, existing)
+        if statistics:
             metadata = {
                 "has_sum": True,
                 "name": self._name,
@@ -425,70 +330,52 @@ class OctopusConsumptionStatisticsImporter:
                 "unit_class": "energy",
                 "mean_type": 0,
             }
-            _LOGGER.debug("%s: filled metadata statistics metadata=%s", prefix, metadata)
+            async_add_external_statistics(self._hass, metadata, statistics)
 
-            sorted_meas = sorted(measurements_by_start.items(), key=lambda item: item[0])
-            _LOGGER.debug("%s: sorted measurements count=%s", prefix, len(sorted_meas))
+        if failed_day is None and lookback:
+            self._last_lookback = now
 
-            statistics = []
-            running_sum = last_sum
-            skipped_already_imported = 0
-            skipped_invalid_value = 0
+        _LOGGER.debug(
+            "%s: read %s to %s (%s), %d reading(s), %d stored row(s) in window, "
+            "wrote %d row(s)%s",
+            prefix,
+            first_day,
+            today if failed_day is None else failed_day - timedelta(days=1),
+            "with look-back" if lookback else "newest day only",
+            len(readings),
+            len(existing),
+            len(statistics),
+            "" if failed_day is None else f"; request for {failed_day} failed, will retry",
+        )
 
-            for start_utc, m in sorted_meas:
-                if last_start is not None and start_utc <= last_start:
-                    skipped_already_imported += 1
-                    continue
+    async def _async_existing_rows(
+        self, lookback_days: int
+    ) -> list[tuple[datetime, float]]:
+        """Stored rows from ``lookback_days`` before the newest one, oldest first."""
+        recorder = get_instance(self._hass)
+        last = await recorder.async_add_executor_job(
+            get_last_statistics, self._hass, 1, self._statistic_id, True, {"sum"}
+        )
+        last_rows = last.get(self._statistic_id)
+        if not last_rows:
+            return []
 
-                try:
-                    val = float(Decimal(m["value"]))
-                except (InvalidOperation, ValueError, TypeError):
-                    skipped_invalid_value += 1
-                    continue
-
-                running_sum += val
-                _LOGGER.debug(
-                    "%s: prepared statistic start=%s value=%s running_sum=%s",
-                    prefix,
-                    start_utc,
-                    val,
-                    running_sum,
-                )
-
-                statistics.append({
-                    "start": start_utc,
-                    "state": running_sum,
-                    "sum": running_sum,
-                })
-
-            _LOGGER.debug(
-                "%s: post-filter counts prepared=%s skipped_already_imported=%s skipped_invalid_value=%s",
-                prefix,
-                len(statistics),
-                skipped_already_imported,
-                skipped_invalid_value,
-            )
-
-            if statistics:
-                _LOGGER.debug(
-                    "%s: adding external statistics metadata=%s statistics=%s",
-                    prefix,
-                    metadata,
-                    statistics,
-                )
-                if iscoroutinefunction(async_add_external_statistics):
-                    await async_add_external_statistics(self._hass, metadata, statistics)
-                else:
-                    await self._hass.async_add_executor_job(
-                        async_add_external_statistics, self._hass, metadata, statistics
-                    )
-                _LOGGER.debug(
-                    "%s: added %d statistics entries",
-                    prefix,
-                    len(statistics),
-                )
-            else:
-                _LOGGER.debug("%s: no new statistics to add (running_sum=%s)", prefix, running_sum)
-
-        except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.exception("%s: error importing consumption statistics: %s", prefix, err)
+        newest = dt_util.utc_from_timestamp(last_rows[0]["start"])
+        window_start = datetime.combine(
+            newest.date() - timedelta(days=lookback_days), time.min, dt_util.UTC
+        )
+        result = await recorder.async_add_executor_job(
+            statistics_during_period,
+            self._hass,
+            window_start,
+            None,
+            {self._statistic_id},
+            "hour",
+            None,
+            {"sum"},
+        )
+        return sorted(
+            (dt_util.utc_from_timestamp(row["start"]), float(row["sum"]))
+            for row in result.get(self._statistic_id, [])
+            if row.get("sum") is not None
+        )
