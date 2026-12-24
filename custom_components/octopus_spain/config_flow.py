@@ -21,9 +21,9 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from octopy.aio import AsyncKrakenGraphQLClient
-from octopy.exceptions import OctopyException
 
 from .accounts import accounts_unique_id, async_entry_sharing_accounts, entry_accounts
+from .auth import API_ERRORS, LoginFailure, login_failure
 from .const import (
     AUTH_OPTIONS,
     AUTH_TYPE_APIKEY,
@@ -41,22 +41,37 @@ _LOGGER = logging.getLogger(__name__)
 COUNTRY = "ES"
 
 
+class _SignInFailed(Exception):
+    """The sign-in failed for a known reason; ``failure`` says which."""
+
+    def __init__(self, failure: LoginFailure) -> None:
+        super().__init__(failure.value)
+        self.failure = failure
+
+
 async def _async_account_numbers(
     hass: HomeAssistant, data: Mapping[str, Any]
 ) -> list[str]:
     """Sign in with the details in ``data``; return the account numbers they see.
 
-    Raises OctopyException when the sign-in or the request for the accounts
-    fails.
+    Raises _SignInFailed when the login or the request for the accounts fails
+    in one of the ways it is known to. Only a failed login can mean that the
+    credentials were refused; once it worked, a failure is a connection problem.
     """
-    client = await AsyncKrakenGraphQLClient.login(
-        country=COUNTRY,
-        api_key=data.get(CONF_APIKEY) or None,
-        email=data.get(CONF_EMAIL) or None,
-        password=data.get(CONF_PASSWORD) or None,
-        session=async_get_clientsession(hass),
-    )
-    return await client.account_numbers()
+    try:
+        client = await AsyncKrakenGraphQLClient.login(
+            country=COUNTRY,
+            api_key=data.get(CONF_APIKEY) or None,
+            email=data.get(CONF_EMAIL) or None,
+            password=data.get(CONF_PASSWORD) or None,
+            session=async_get_clientsession(hass),
+        )
+    except API_ERRORS as err:
+        raise _SignInFailed(login_failure(err)) from err
+    try:
+        return await client.account_numbers()
+    except API_ERRORS as err:
+        raise _SignInFailed(LoginFailure.CANNOT_CONNECT) from err
 
 
 AUTH_SELECTOR = SelectSelector(
@@ -103,6 +118,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     Both start by asking for the sign-in method ("user" for a new account,
     "reconfigure" for a configured one) and share the step that follows,
     "apikey" or "credentials".
+
+    When Octopus refuses the stored sign-in, Home Assistant starts the flow at
+    "reauth". That asks for the secret of the method the entry uses, in one
+    step, "reauth_confirm".
     """
 
     VERSION = 2
@@ -157,6 +176,22 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "credentials", AUTH_TYPE_CREDENTIALS, user_input
         )
 
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Octopus refused the stored sign-in: ask for it again."""
+        self._email = entry_data.get(CONF_EMAIL)
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the secret of the entry's sign-in method and sign in with it."""
+        auth_type = self._get_reauth_entry().data.get(CONF_AUTH_TYPE)
+        if auth_type != AUTH_TYPE_APIKEY:
+            auth_type = AUTH_TYPE_CREDENTIALS
+        return await self._async_step_sign_in("reauth_confirm", auth_type, user_input)
+
     async def _async_step_sign_in(
         self, step_id: str, auth_type: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
@@ -172,9 +207,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._email = data[CONF_EMAIL] or self._email
             try:
                 accounts = await _async_account_numbers(self.hass, data)
-            except OctopyException as err:
-                _LOGGER.debug("Credential validation failed: %s", err)
-                errors["base"] = "invalid_auth"
+            except _SignInFailed as err:
+                _LOGGER.debug("Sign-in failed (%s): %r", err, err.__cause__)
+                errors["base"] = err.failure.value
+            except Exception:
+                # Not one of the known failures: a bug here or in octopy.
+                _LOGGER.exception("Unexpected error while signing in")
+                errors["base"] = "unknown"
             else:
                 return await self._async_finish(data, accounts)
 
@@ -188,13 +227,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _async_finish(
         self, data: dict[str, Any], accounts: list[str]
     ) -> ConfigFlowResult:
-        """Store a sign-in that worked, unless its accounts do not fit."""
+        """Store a sign-in that worked, unless its accounts do not fit.
+
+        A new account becomes an entry; reconfigure and reauth update theirs.
+        """
         if not accounts:
             return self.async_abort(reason="no_accounts")
 
         entry: ConfigEntry | None = None
         if self.source == config_entries.SOURCE_RECONFIGURE:
             entry = self._get_reconfigure_entry()
+        elif self.source == config_entries.SOURCE_REAUTH:
+            entry = self._get_reauth_entry()
+        if entry is not None:
             # The sign-in may see more or fewer accounts than before, but it
             # has to be for the account this entry is about. An entry from
             # before unique IDs that has not been set up since has no accounts
