@@ -133,7 +133,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 acc = {
                     key: value
                     for key, value in (previous.get(account) or {}).items()
-                    if key != "hourly_consumption"
+                    if key not in ("hourly_consumption", HOURLY_CONSUMPTION_DAYS)
                 }
                 _LOGGER.warning(
                     "Could not update account %s (%r); %s",
