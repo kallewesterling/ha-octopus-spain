@@ -35,17 +35,6 @@ async def async_setup_entry(
     # The first refresh has already run in the integration's async_setup_entry.
     coordinator = entry.runtime_data.coordinator
 
-    accounts = list(coordinator.data)
-    _LOGGER.info(
-        "async_setup_entry: coordinator data after first refresh — accounts=%s",
-        accounts if accounts else "(none — no sensors will be created)",
-    )
-    if not accounts:
-        _LOGGER.warning(
-            "async_setup_entry: coordinator returned no account data; "
-            "no sensor entities will be registered. Check HA logs for login/API errors."
-        )
-
     known_accounts: set[str] = set()
 
     @callback
@@ -63,6 +52,7 @@ async def async_setup_entry(
         if not new_accounts:
             return
         known_accounts.update(new_accounts)
+        _LOGGER.debug("Adding sensors for account(s) %s", new_accounts)
         async_add_entities(
             [
                 OctopusSensor(coordinator, account, description)

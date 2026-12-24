@@ -1,4 +1,4 @@
-"""Balance Neto"""
+"""Octopus Energy Spain: account balances, last invoice and hourly consumption."""
 from __future__ import annotations
 
 import logging

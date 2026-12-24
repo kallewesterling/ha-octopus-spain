@@ -36,12 +36,6 @@ def _live_config():
     return {"api_key": apikey, "email": email, "password": password}
 
 
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers", "live: requires real API credentials in .env.test"
-    )
-
-
 def pytest_collection_modifyitems(config, items):
     """Skip live tests automatically when credentials are not available."""
     if _live_config() is not None:

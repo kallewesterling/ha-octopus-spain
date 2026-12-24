@@ -15,13 +15,12 @@ import pytest
 pytest.importorskip("octopy.aio")
 from octopy.aio import AsyncKrakenGraphQLClient  # noqa: E402
 
+from custom_components.octopus_spain.const import COUNTRY  # noqa: E402
 from custom_components.octopus_spain.lib.transform import (  # noqa: E402
     parse_account_summary,
 )
 
 pytestmark = pytest.mark.live
-
-COUNTRY = "ES"
 
 
 @pytest.fixture(scope="session")

@@ -32,13 +32,12 @@ from .const import (
     CONF_AUTH_TYPE,
     CONF_EMAIL,
     CONF_PASSWORD,
+    COUNTRY,
     DOMAIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-# Octopus deployment this integration targets (see coordinator.COUNTRY).
-COUNTRY = "ES"
 
 
 class _SignInFailed(Exception):
