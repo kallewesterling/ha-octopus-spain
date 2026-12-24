@@ -207,9 +207,12 @@ SENSORS: tuple[OctopusSensorDescription, ...] = (
         translation_key="last_invoice",
         icon="mdi:currency-eur",
         native_unit_of_measurement=CURRENCY_EURO,
-        device_class=SensorDeviceClass.MONETARY,
-        # No state class: the amount of the latest invoice is not a balance
-        # that runs on from one invoice to the next.
+        # Not a monetary sensor: that device class only allows the state class
+        # "total", and the amount of the latest invoice is not a balance that
+        # runs on from one invoice to the next. "measurement" keeps Home
+        # Assistant recording the amount over time, invoice after invoice, as
+        # it did before, so an existing install keeps that history.
+        state_class=SensorStateClass.MEASUREMENT,
         value_fn=_invoice_amount,
         attributes_fn=_invoice_attributes,
     ),

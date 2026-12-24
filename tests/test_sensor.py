@@ -378,7 +378,7 @@ async def test_money_sensors_show_the_coordinator_data(hass: HomeAssistant) -> N
 async def test_device_and_state_classes(
     hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Money is monetary; only the two balances are compiled into statistics."""
+    """The balances are monetary totals; the invoice stays a plain measurement."""
     async with _loaded(hass, _client({ACCOUNT: _summary()})):
         for key in ("solar_wallet", "octopus_credit"):
             attributes = _state(hass, key, ACCOUNT).attributes
@@ -388,10 +388,12 @@ async def test_device_and_state_classes(
             assert attributes["unit_of_measurement"] == "€"
             assert attributes["icon"] == "mdi:piggy-bank-outline"
 
-        # The amount of the latest invoice is not a running total.
+        # The amount of the latest invoice is not a running total, so it is
+        # not monetary. It keeps the state class it always had, and with it
+        # its long-term statistics.
         attributes = _state(hass, "last_invoice", ACCOUNT).attributes
-        assert attributes["device_class"] == "monetary"
-        assert "state_class" not in attributes
+        assert "device_class" not in attributes
+        assert attributes["state_class"] == "measurement"
         assert attributes["unit_of_measurement"] == "€"
         assert attributes["icon"] == "mdi:currency-eur"
 
