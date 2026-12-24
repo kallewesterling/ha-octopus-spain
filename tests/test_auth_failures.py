@@ -29,12 +29,22 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
 
+from custom_components.octopus_spain.auth import (  # noqa: E402
+    LoginFailure,
+    is_rate_limited,
+    login_failure,
+)
 from custom_components.octopus_spain.const import (  # noqa: E402
     CONF_APIKEY,
     CONF_AUTH_TYPE,
     CONF_EMAIL,
     CONF_PASSWORD,
     DOMAIN,
+)
+from tests.kraken_responses import (  # noqa: E402
+    REFUSED_API_KEY,
+    REFUSED_EMAIL_AND_PASSWORD,
+    octopy_error,
 )
 
 ACCOUNT = "A-11111111"
@@ -52,13 +62,17 @@ def _http_error(status: int, reason: str) -> HTTPException:
     )
 
 
-def _refused() -> GraphQLError:
-    """What octopy raises when Octopus answers a login with GraphQL errors."""
-    return GraphQLError("Invalid data.")
+# What octopy raises for the two answers Octopus gave to made-up credentials.
+REFUSALS = [
+    pytest.param(
+        octopy_error(REFUSED_EMAIL_AND_PASSWORD), id="email-and-password"
+    ),
+    pytest.param(octopy_error(REFUSED_API_KEY), id="api-key"),
+]
 
-
-# Failures that say nothing about the credentials. The last one is how Octopus
-# reports rate limiting: as a GraphQL error, like a refusal.
+# Failures that say nothing about the credentials, for any request. The last
+# one is how Octopus reports rate limiting, as a GraphQL error; its text has
+# not been seen and is a guess.
 CONNECTION_PROBLEMS = [
     pytest.param(
         OctopyException("Network error to https://example.invalid: down"),
@@ -73,10 +87,18 @@ CONNECTION_PROBLEMS = [
     pytest.param(GraphQLError("Too many requests."), id="rate-limited"),
 ]
 
+# At login, a GraphQL error that is not the refusal seen above says nothing
+# about the credentials either. (For any other request it may be an expired
+# token, see the tests of _query below.) The message is made up.
+LOGIN_PROBLEMS = [
+    *CONNECTION_PROBLEMS,
+    pytest.param(GraphQLError("Internal server error."), id="other-graphql-error"),
+]
 
-@pytest.fixture(autouse=True)
-def _enable_custom_integrations(enable_custom_integrations):
-    """Let Home Assistant load integrations from custom_components/."""
+
+# Applied to the tests that need a Home Assistant instance, not to the tests
+# of the classification, which only call a function.
+uses_custom_integrations = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 def _entry() -> MockConfigEntry:
@@ -141,17 +163,62 @@ async def _loaded(hass: HomeAssistant):
             await hass.async_block_till_done()
 
 
+# --- The classification ------------------------------------------------------
+
+
+def test_refusal_reaches_the_integration_as_invalid_data() -> None:
+    """The text that is matched: all octopy passes on of either refusal."""
+    assert str(octopy_error(REFUSED_EMAIL_AND_PASSWORD)) == "Invalid data."
+    assert str(octopy_error(REFUSED_API_KEY)) == "Invalid data."
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        *REFUSALS,
+        pytest.param(GraphQLError("INVALID DATA"), id="other-letter-case"),
+        # octopy joins the messages when an answer has several errors.
+        pytest.param(
+            GraphQLError("Invalid data.; Something else."), id="first-of-two-errors"
+        ),
+    ],
+)
+def test_refusal_is_invalid_auth(refusal: GraphQLError) -> None:
+    assert login_failure(refusal) is LoginFailure.INVALID_AUTH
+
+
+@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
+def test_anything_else_is_a_connection_problem(failure: Exception) -> None:
+    """When in doubt it is not the credentials: retrying costs less than asking."""
+    assert login_failure(failure) is LoginFailure.CANNOT_CONNECT
+
+
+def test_the_same_message_from_another_error_is_not_a_refusal() -> None:
+    """Only a GraphQL error is a refusal, whatever another error's text says."""
+    failure = OctopyException("Invalid data.")
+
+    assert login_failure(failure) is LoginFailure.CANNOT_CONNECT
+
+
+def test_rate_limiting_is_recognised_by_its_message() -> None:
+    assert is_rate_limited(GraphQLError("Too many requests."))
+    assert not is_rate_limited(octopy_error(REFUSED_API_KEY))
+    assert not is_rate_limited(OctopyException("Too many requests."))
+
+
 # --- Setup -------------------------------------------------------------------
 
 
+@uses_custom_integrations
+@pytest.mark.parametrize("refusal", REFUSALS)
 async def test_refused_login_on_setup_asks_to_sign_in_again(
-    hass: HomeAssistant,
+    hass: HomeAssistant, refusal: GraphQLError
 ) -> None:
     """Refused credentials: no retries, a reauth flow instead."""
     entry = _entry()
     entry.add_to_hass(hass)
 
-    with patch(LOGIN, AsyncMock(side_effect=_refused())) as login:
+    with patch(LOGIN, AsyncMock(side_effect=refusal)) as login:
         assert not await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -163,7 +230,8 @@ async def test_refused_login_on_setup_asks_to_sign_in_again(
     assert hass.states.async_entity_ids("sensor") == []
 
 
-@pytest.mark.parametrize("failure", CONNECTION_PROBLEMS)
+@uses_custom_integrations
+@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
 async def test_connection_problem_on_setup_is_retried(
     hass: HomeAssistant, failure: Exception
 ) -> None:
@@ -183,14 +251,16 @@ async def test_connection_problem_on_setup_is_retried(
 # --- Later refreshes ---------------------------------------------------------
 
 
+@uses_custom_integrations
+@pytest.mark.parametrize("refusal", REFUSALS)
 async def test_refused_login_on_refresh_asks_to_sign_in_again(
-    hass: HomeAssistant,
+    hass: HomeAssistant, refusal: GraphQLError
 ) -> None:
     """Credentials refused later on: sensors unavailable, and a reauth flow."""
     async with _loaded(hass) as (entry, coordinator, login):
         assert _reauth_flows(hass, entry) == []
 
-        login.side_effect = _refused()
+        login.side_effect = refusal
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -202,7 +272,8 @@ async def test_refused_login_on_refresh_asks_to_sign_in_again(
         assert flows[0]["step_id"] == "reauth_confirm"
 
 
-@pytest.mark.parametrize("failure", CONNECTION_PROBLEMS)
+@uses_custom_integrations
+@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
 async def test_connection_problem_on_refresh_is_retried(
     hass: HomeAssistant, failure: Exception
 ) -> None:
@@ -230,6 +301,7 @@ async def test_connection_problem_on_refresh_is_retried(
 # --- A failing request between logins ----------------------------------------
 
 
+@uses_custom_integrations
 async def test_query_logs_in_again_once_after_a_graphql_error(
     hass: HomeAssistant,
 ) -> None:
@@ -246,6 +318,7 @@ async def test_query_logs_in_again_once_after_a_graphql_error(
         login.assert_awaited_once()
 
 
+@uses_custom_integrations
 async def test_query_gives_up_after_the_second_graphql_error(
     hass: HomeAssistant,
 ) -> None:
@@ -261,6 +334,7 @@ async def test_query_gives_up_after_the_second_graphql_error(
         login.assert_awaited_once()
 
 
+@uses_custom_integrations
 @pytest.mark.parametrize("failure", CONNECTION_PROBLEMS)
 async def test_query_does_not_repeat_a_request_that_could_not_be_made(
     hass: HomeAssistant, failure: Exception

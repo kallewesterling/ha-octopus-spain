@@ -49,6 +49,11 @@ from custom_components.octopus_spain.const import (  # noqa: E402
     CONF_PASSWORD,
     DOMAIN,
 )
+from tests.kraken_responses import (  # noqa: E402
+    REFUSED_API_KEY,
+    REFUSED_EMAIL_AND_PASSWORD,
+    octopy_error,
+)
 
 LOGIN = "custom_components.octopus_spain.config_flow.AsyncKrakenGraphQLClient.login"
 FLOW_LOGGER = "custom_components.octopus_spain.config_flow"
@@ -113,8 +118,8 @@ def _login(*accounts: str) -> AsyncMock:
 
 
 def _rejected_login() -> AsyncMock:
-    """A login that Octopus answers with GraphQL errors: credentials refused."""
-    return AsyncMock(side_effect=GraphQLError("Invalid data."))
+    """A login that Octopus refuses, as it refused made-up credentials."""
+    return AsyncMock(side_effect=octopy_error(REFUSED_EMAIL_AND_PASSWORD))
 
 
 def _http_error(status: int, reason: str) -> HTTPException:
@@ -405,7 +410,14 @@ async def test_user_flow_does_not_send_a_rejected_secret_back(
 @pytest.mark.parametrize(
     ("failure", "error"),
     [
-        pytest.param(GraphQLError("Invalid data."), "invalid_auth", id="refused"),
+        pytest.param(
+            octopy_error(REFUSED_EMAIL_AND_PASSWORD),
+            "invalid_auth",
+            id="refused-email-and-password",
+        ),
+        pytest.param(
+            octopy_error(REFUSED_API_KEY), "invalid_auth", id="refused-api-key"
+        ),
         pytest.param(
             OctopyException("Network error to https://example.invalid: down"),
             "cannot_connect",
@@ -418,9 +430,16 @@ async def test_user_flow_does_not_send_a_rejected_secret_back(
         pytest.param(
             _http_error(503, "Service Unavailable"), "cannot_connect", id="http-503"
         ),
-        # Octopus reports rate limiting as a GraphQL error, like a refusal.
+        # A GraphQL error that is not the refusal seen from Octopus says
+        # nothing about the credentials. Both messages are guesses: the first
+        # at how Octopus words rate limiting, the second is made up.
         pytest.param(
             GraphQLError("Too many requests."), "cannot_connect", id="rate-limited"
+        ),
+        pytest.param(
+            GraphQLError("Internal server error."),
+            "cannot_connect",
+            id="other-graphql-error",
         ),
         pytest.param(RuntimeError("boom"), "unknown", id="unexpected"),
     ],
