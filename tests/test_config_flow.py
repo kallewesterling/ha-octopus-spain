@@ -3,8 +3,8 @@
 Needs ``pytest-homeassistant-custom-component`` (see requirements-test-ha.txt);
 skipped when it is not installed.
 
-The harness also checks every form and error a flow shows against the
-translation files, so a step, field or error without a text fails these tests.
+The harness does not check that the forms a flow shows have texts in the
+translation files, so the checks at the bottom of this file do that.
 """
 
 import json
@@ -12,12 +12,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import voluptuous as vol
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant import config_entries  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
+from homeassistant.helpers import translation  # noqa: E402
 from octopy.exceptions import OctopyException  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -52,8 +54,8 @@ SIGN_IN_METHODS = [
     pytest.param("credentials", "credentials", CREDENTIALS_INPUT, id="credentials"),
 ]
 
-# Applied to the tests that drive a flow, not to the translation file checks at
-# the bottom, which need no Home Assistant instance.
+# Applied to the tests that need a Home Assistant instance, not to the
+# translation file checks at the bottom, which only read the JSON files.
 uses_custom_integrations = pytest.mark.usefixtures("enable_custom_integrations")
 
 
@@ -226,6 +228,18 @@ async def test_options_flow_preselects_stored_method(
     assert result["data_schema"]({}) == {CONF_AUTH_TYPE: expected}
 
 
+@pytest.mark.parametrize("stored", ["username/password", "apikey"])
+def test_old_stored_value_is_not_a_valid_default(stored: str) -> None:
+    """Why the mapping exists: an old value as the default fails validation.
+
+    This is the check the test above relies on, run against an unmapped value.
+    """
+    schema = vol.Schema({vol.Required(CONF_AUTH_TYPE, default=stored): AUTH_SELECTOR})
+
+    with pytest.raises(vol.Invalid):
+        schema({})
+
+
 @uses_custom_integrations
 async def test_options_flow_switches_to_api_key(hass: HomeAssistant) -> None:
     """Switching an email/password entry to an API key saves the new data."""
@@ -287,8 +301,9 @@ async def test_options_flow_invalid_auth(hass: HomeAssistant) -> None:
 
 # --- Translation files -------------------------------------------------------
 #
-# These read the JSON files directly and use no Home Assistant fixtures. They
-# keep the two languages, and the flow code, from drifting apart again.
+# These keep the two languages, and the flow code, from drifting apart again.
+# All but the last read the JSON files directly and use no Home Assistant
+# fixtures.
 
 TRANSLATIONS = (
     Path(__file__).parent.parent / "custom_components" / DOMAIN / "translations"
@@ -322,16 +337,16 @@ def _step_ids(flow_class: type) -> set[str]:
     }
 
 
-def _key_paths(node: dict, prefix: str = "") -> set[str]:
-    """Dotted paths of every text in a translation file."""
-    paths: set[str] = set()
+def _texts(node: dict, prefix: str = "") -> dict[str, str]:
+    """Every text in a translation file, by dotted path."""
+    texts: dict[str, str] = {}
     for key, value in node.items():
         path = f"{prefix}.{key}" if prefix else key
         if isinstance(value, dict):
-            paths |= _key_paths(value, path)
+            texts |= _texts(value, path)
         else:
-            paths.add(path)
-    return paths
+            texts[path] = value
+    return texts
 
 
 def _is_text(value: object) -> bool:
@@ -384,7 +399,33 @@ def test_sign_in_methods_have_a_text(language: str) -> None:
 
 def test_languages_have_the_same_keys() -> None:
     """en.json and es.json translate exactly the same set of keys."""
-    english, spanish = (_key_paths(_load(language)) for language in LANGUAGES)
+    english, spanish = (set(_texts(_load(language))) for language in LANGUAGES)
 
     assert english - spanish == set(), "keys only in en.json"
     assert spanish - english == set(), "keys only in es.json"
+
+
+@uses_custom_integrations
+@pytest.mark.parametrize("language", LANGUAGES)
+async def test_home_assistant_serves_the_texts(
+    hass: HomeAssistant, language: str
+) -> None:
+    """Home Assistant loads each file and serves every text in it.
+
+    The frontend asks for ``component.<domain>.<path>``, for example
+    ``component.octopus_spain.config.step.apikey.data.apikey`` for a field
+    label and ``component.octopus_spain.selector.auth_type.options.api_key``
+    for a sign-in method.
+    """
+    strings = _load(language)
+
+    served: dict[str, str] = {}
+    for category in strings:
+        served |= await translation.async_get_translations(
+            hass, language, category, [DOMAIN]
+        )
+
+    expected = {
+        f"component.{DOMAIN}.{path}": text for path, text in _texts(strings).items()
+    }
+    assert {key: served.get(key) for key in expected} == expected
