@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 from typing import Any, Awaitable, Callable, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 from octopy.aio import AsyncKrakenGraphQLClient
 from octopy.exceptions import GraphQLError, HTTPException, OctopyException
 
-from .const import UPDATE_INTERVAL
+from .const import HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
 from .lib.transform import parse_account_summary
 
 _LOGGER = logging.getLogger(__name__)
@@ -162,26 +162,34 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         for account in accounts:
             acc = summaries[account]
-            if "hourly_consumption" not in acc:
-                hourly_consumption: list[dict[str, Any]] = []
-                today = dt_util.utcnow().date()
-                day_cursor = today - timedelta(days=2)
-                while day_cursor <= today:
-                    day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
-                    day_end = day_start + timedelta(days=1)
-                    fetched = await self.async_fetch_hourly_consumption(
-                        account, day_start, day_end
-                    )
-                    _LOGGER.info(
-                        "OctopusCoordinator: account %s day %s → %d measurements",
-                        account,
-                        day_cursor,
-                        len(fetched) if fetched else 0,
-                    )
-                    if fetched:
-                        hourly_consumption.extend(fetched)
-                    day_cursor += timedelta(days=1)
-                acc["hourly_consumption"] = hourly_consumption
+            # The consumption is fetched on every update, also for an account
+            # that kept its previous values above: the three UTC days up to
+            # today, one request each. The results are kept per day as well,
+            # with None for a request that failed, so that the statistics
+            # importer can use them instead of making the same requests.
+            days: dict[date, list[dict[str, Any]] | None] = {}
+            today = dt_util.utcnow().date()
+            day_cursor = today - timedelta(days=2)
+            while day_cursor <= today:
+                day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
+                day_end = day_start + timedelta(days=1)
+                fetched = await self.async_fetch_hourly_consumption(
+                    account, day_start, day_end
+                )
+                _LOGGER.info(
+                    "OctopusCoordinator: account %s day %s → %d measurements",
+                    account,
+                    day_cursor,
+                    len(fetched) if fetched else 0,
+                )
+                days[day_cursor] = fetched
+                day_cursor += timedelta(days=1)
+            acc["hourly_consumption"] = [
+                measurement
+                for fetched in days.values()
+                for measurement in fetched or []
+            ]
+            acc[HOURLY_CONSUMPTION_DAYS] = days
 
             new_data[account] = acc
 

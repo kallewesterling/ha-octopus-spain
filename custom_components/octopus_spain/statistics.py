@@ -1,26 +1,34 @@
-"""Import hourly consumption into Home Assistant's long-term statistics."""
+"""Import hourly consumption into Home Assistant's long-term statistics.
+
+``async_setup_statistics`` starts an import for every account when the config
+entry is set up and after every coordinator update. The imports are background
+tasks of the config entry: setup does not wait for them, and unloading the
+entry cancels one that is still running.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import datetime, time, timedelta
-from typing import Callable
 
 from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
     statistics_during_period,
 )
 from homeassistant.const import UnitOfEnergy
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
+from homeassistant.util.unit_conversion import EnergyConverter
 
-from .const import DOMAIN
+from .const import DOMAIN, HOURLY_CONSUMPTION_DAYS
 from .coordinator import OctopusCoordinator
-from .lib.consumption import build_statistics, parse_measurements
+from .lib.consumption import build_statistics, month_start, parse_measurements
+from .runtime import OctopusSpainConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,13 +40,55 @@ STATISTICS_LOOKBACK_DAYS = 10
 STATISTICS_LOOKBACK_INTERVAL = timedelta(hours=24)
 
 
+@callback
+def async_setup_statistics(
+    hass: HomeAssistant, entry: OctopusSpainConfigEntry
+) -> None:
+    """Import the statistics of every account, now and after each update.
+
+    Call it once the coordinator has data. It returns at once; the imports run
+    in the background.
+    """
+    coordinator = entry.runtime_data.coordinator
+    importers: dict[str, OctopusConsumptionStatisticsImporter] = {}
+
+    @callback
+    def _async_start_imports() -> None:
+        if not coordinator.last_update_success:
+            # Listeners are told about a failed update too. The data is then
+            # that of an earlier update, which has been imported already.
+            return
+        accounts = coordinator.data
+        for account in accounts:
+            importer = importers.get(account)
+            if importer is None:
+                # At setup, or an account the API lists for the first time.
+                importer = OctopusConsumptionStatisticsImporter(
+                    hass=hass,
+                    coordinator=coordinator,
+                    account=account,
+                    single=len(accounts) == 1,
+                )
+                importers[account] = importer
+            entry.async_create_background_task(
+                hass,
+                importer.async_import(),
+                name=f"{DOMAIN} statistics import {account}",
+            )
+
+    _async_start_imports()
+    entry.async_on_unload(coordinator.async_add_listener(_async_start_imports))
+
+
 class OctopusConsumptionStatisticsImporter:
     """Feed hourly consumption from the API into long-term statistics.
 
-    Each run re-reads the API for a stretch of days ending today and brings the
-    stored rows in line with it, so hours that arrive late or are corrected are
-    not lost. A run never imports past a day whose request failed: it stops
-    there and the next run starts from the same place.
+    Each run reads a stretch of days ending today and brings the stored rows in
+    line with it, so hours that arrive late or are corrected are not lost. The
+    days the coordinator fetched in its last update are taken from its data;
+    the importer only requests the days that are not among them. A run never
+    imports past a day whose request failed, whoever made the request: it
+    stops there and the next run starts from the same place.
     """
 
     def __init__(
@@ -54,26 +104,15 @@ class OctopusConsumptionStatisticsImporter:
         safe_account = slugify(account)
         self._statistic_id = f"{DOMAIN}:energy_consumption_{safe_account}"
         self._name = "Consumo Electrico" if single else f"Consumo Electrico ({account})"
-        self._remove_listener: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
         self._last_lookback: datetime | None = None
 
-    async def async_setup(self) -> None:
-        """Run an initial sync and subscribe to coordinator updates."""
-        await self.async_import()
-        self._remove_listener = self._coordinator.async_add_listener(self._schedule_update)
-
-    def close(self) -> None:
-        """Unsubscribe from coordinator updates."""
-        if self._remove_listener:
-            self._remove_listener()
-            self._remove_listener = None
-
-    def _schedule_update(self) -> None:
-        """Schedule processing for the latest coordinator data."""
-        self._hass.async_create_task(self.async_import())
-
     async def async_import(self) -> None:
+        """Run one import, unless one is already running for this account.
+
+        Safe to cancel: the lock is released, and nothing is written, because
+        the rows are handed to the recorder in one call after the last request.
+        """
         prefix = f"OctopusConsumptionStats[{self._account}]"
         if self._lock.locked():
             # Every run re-reads its whole window, so the one in progress
@@ -99,23 +138,37 @@ class OctopusConsumptionStatisticsImporter:
         existing = await self._async_existing_rows(
             STATISTICS_LOOKBACK_DAYS if lookback else 0
         )
+        not_before: datetime | None = None
         if existing:
             # The first stored row in the window is the anchor the sums are
             # rebuilt from, so its day is where the API is read from.
             day = existing[0][0].date()
         else:
-            # Nothing stored yet: backfill the current month.
-            day = today.replace(day=1)
+            # Nothing stored yet: backfill the current month, which starts at
+            # midnight in Spain. That is late in the evening of the day before
+            # in UTC, so that day is read too and its earlier hours dropped.
+            not_before = month_start(now)
+            day = not_before.date()
         first_day = day
+
+        # What the coordinator's last update fetched for this account, per UTC
+        # day; None for a day whose request failed.
+        account_data = (self._coordinator.data or {}).get(self._account) or {}
+        coordinator_days = account_data.get(HOURLY_CONSUMPTION_DAYS) or {}
 
         readings: dict[datetime, float] = {}
         skipped = 0
+        requested = 0
         failed_day = None
         while day <= today:
-            day_start = datetime.combine(day, time.min, dt_util.UTC)
-            fetched = await self._coordinator.async_fetch_hourly_consumption(
-                self._account, day_start, day_start + timedelta(days=1)
-            )
+            if day in coordinator_days:
+                fetched = coordinator_days[day]
+            else:
+                requested += 1
+                day_start = datetime.combine(day, time.min, dt_util.UTC)
+                fetched = await self._coordinator.async_fetch_hourly_consumption(
+                    self._account, day_start, day_start + timedelta(days=1)
+                )
             if fetched is None:
                 # Importing later days would move the newest stored hour past
                 # this one, and it would never be asked for again.
@@ -125,6 +178,13 @@ class OctopusConsumptionStatisticsImporter:
             readings.update(parsed)
             skipped += bad
             day += timedelta(days=1)
+
+        if not_before is not None:
+            readings = {
+                start: value
+                for start, value in readings.items()
+                if start >= not_before
+            }
 
         if skipped:
             _LOGGER.warning(
@@ -142,8 +202,8 @@ class OctopusConsumptionStatisticsImporter:
                 "source": DOMAIN,
                 "statistic_id": self._statistic_id,
                 "unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
-                "unit_class": "energy",
-                "mean_type": 0,
+                "unit_class": EnergyConverter.UNIT_CLASS,
+                "mean_type": StatisticMeanType.NONE,
             }
             async_add_external_statistics(self._hass, metadata, statistics)
 
@@ -151,12 +211,13 @@ class OctopusConsumptionStatisticsImporter:
             self._last_lookback = now
 
         _LOGGER.debug(
-            "%s: read %s to %s (%s), %d reading(s), %d stored row(s) in window, "
-            "wrote %d row(s)%s",
+            "%s: read %s to %s (%s, %d request(s) of its own), %d reading(s), "
+            "%d stored row(s) in window, wrote %d row(s)%s",
             prefix,
             first_day,
             today if failed_day is None else failed_day - timedelta(days=1),
             "with look-back" if lookback else "newest day only",
+            requested,
             len(readings),
             len(existing),
             len(statistics),

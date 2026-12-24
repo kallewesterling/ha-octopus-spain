@@ -17,7 +17,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import OctopusCoordinator
 from .runtime import OctopusSpainConfigEntry
-from .statistics import OctopusConsumptionStatisticsImporter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,15 +52,6 @@ async def async_setup_entry(
         )
         sensors.append(OctopusInvoice(account, coordinator, single_account))
         sensors.append(OctopusConsumption(account, coordinator, single_account))
-    for account in accounts:
-        importer = OctopusConsumptionStatisticsImporter(
-            hass=hass,
-            coordinator=coordinator,
-            account=account,
-            single=single_account,
-        )
-        await importer.async_setup()
-        entry.async_on_unload(importer.close)
 
     async_add_entities(sensors)
 

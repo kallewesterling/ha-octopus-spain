@@ -7,12 +7,25 @@ on its own. The importer in ``statistics.py`` does the reading and writing.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, Mapping, Sequence
 
+from .transform import MADRID
+
 # Two sums closer than this are the same value; it only absorbs float rounding.
 _TOLERANCE = 1e-6
+
+
+def month_start(now: datetime) -> datetime:
+    """Return, in UTC, midnight in Spain on the first of the month ``now`` is in.
+
+    ``now`` has to be aware. Which month it is in is decided in Spanish time
+    too. That midnight is 23:00 UTC of the day before on winter time and 22:00
+    UTC on summer time, so it falls in the previous UTC day.
+    """
+    first = now.astimezone(MADRID).date().replace(day=1)
+    return datetime.combine(first, time.min, MADRID).astimezone(timezone.utc)
 
 
 def parse_measurements(
