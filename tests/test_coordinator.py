@@ -283,10 +283,10 @@ async def test_only_account_failing_fails_the_update_and_keeps_the_data(
     """
     responses = {ACCOUNT: _summary()}
     async with _loaded(hass, _client(responses)) as coordinator:
+        registry = er.async_get(hass)
         ids = {
-            "solar_wallet": "sensor.solar_wallet",
-            "octopus_credit": "sensor.octopus_credit",
-            "last_invoice": "sensor.ultima_factura_octopus",
+            key: registry.async_get_entity_id("sensor", DOMAIN, f"{key}_{ACCOUNT}")
+            for key in FIRST
         }
         assert {key: hass.states.get(ids[key]).state for key in ids} == FIRST
         assert _invoice_dates(hass, ACCOUNT) == FIRST_INVOICE_DATES

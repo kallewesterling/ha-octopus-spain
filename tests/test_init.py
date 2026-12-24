@@ -12,6 +12,7 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
 from octopy.exceptions import OctopyException  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -110,8 +111,11 @@ async def test_setup_recovers_on_retry(hass: HomeAssistant) -> None:
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
-    assert hass.states.get("sensor.solar_wallet").state == "2.0"
-    assert hass.states.get("sensor.octopus_credit").state == "5.0"
+    registry = er.async_get(hass)
+    wallet = registry.async_get_entity_id("sensor", DOMAIN, f"solar_wallet_{ACCOUNT}")
+    credit = registry.async_get_entity_id("sensor", DOMAIN, f"octopus_credit_{ACCOUNT}")
+    assert hass.states.get(wallet).state == "2.0"
+    assert hass.states.get(credit).state == "5.0"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
