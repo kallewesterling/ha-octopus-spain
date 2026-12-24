@@ -368,15 +368,22 @@ async def test_user_flow_aborts_without_accounts(hass: HomeAssistant) -> None:
 async def test_user_flow_does_not_send_a_rejected_secret_back(
     hass: HomeAssistant, auth_type: str, step_id: str, user_input: dict[str, str]
 ) -> None:
-    """After a rejected sign-in the form comes back with at most the email."""
+    """After a rejected sign-in the form comes back with at most the email.
+
+    Checked twice, as a flow could also remember the input for the next time
+    it shows the form.
+    """
     flow_id = await _start_user_flow(hass, auth_type, step_id)
-
-    with patch(LOGIN, _rejected_login()):
-        result = await hass.config_entries.flow.async_configure(flow_id, user_input)
-
-    assert result["errors"] == {"base": "invalid_auth"}
     expected = {k: v for k, v in user_input.items() if k == CONF_EMAIL}
-    assert _prefilled(result) == expected
+
+    for _ in range(2):
+        with patch(LOGIN, _rejected_login()):
+            result = await hass.config_entries.flow.async_configure(
+                flow_id, user_input
+            )
+
+        assert result["errors"] == {"base": "invalid_auth"}
+        assert _prefilled(result) == expected
 
 
 # --- Reconfigure -------------------------------------------------------------
