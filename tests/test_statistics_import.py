@@ -86,6 +86,7 @@ class FakeClient:
         }
         self.fail_days: set[int] = set()
         self.fail_summary = False
+        self.fail_summary_accounts: set[str] = set()
         self.calls = 0
         # (account, UTC day) of every consumption request, in order.
         self.requests: list[tuple[str, date]] = []
@@ -99,7 +100,7 @@ class FakeClient:
         return list(self.accounts)
 
     async def account_summary(self, account):
-        if self.fail_summary:
+        if self.fail_summary or account in self.fail_summary_accounts:
             raise OctopyException("simulated API failure")
         return {}
 
@@ -533,6 +534,31 @@ async def test_coordinator_keeps_each_day_and_tells_failed_from_empty(
     assert days[date(2026, 3, 20)] == []
     assert data["hourly_consumption"] == days[date(2026, 3, 18)]
     assert set(data["hourly_consumption"][-1]) == {"startAt", "endAt", "value", "unit"}
+    await unload(hass, entry)
+
+
+async def test_days_are_fetched_again_not_kept_when_the_summary_fails(
+    hass, entry, client, caplog
+) -> None:
+    """Like the flat list, the days are not among an account's kept values."""
+    client.accounts.append(OTHER)
+    client.fail_summary_accounts = {OTHER}
+    coordinator = await set_up(hass, entry)
+    assert set(coordinator.data[OTHER]) == {"hourly_consumption", DAYS_KEY}
+    for hour in range(6):
+        client.rows[at(19, hour)] = "1.0"
+    caplog.clear()
+
+    await refresh(hass, coordinator)
+
+    # The summary of this account has never worked, so there is nothing to
+    # keep; the days of the first update must not count as kept values.
+    assert f"Could not update account {OTHER}" in caplog.text
+    assert "it has no previous values yet" in caplog.text
+    assert "keeping its previous values" not in caplog.text
+    assert set(coordinator.data[OTHER]) == {"hourly_consumption", DAYS_KEY}
+    assert len(coordinator.data[OTHER][DAYS_KEY][date(2026, 3, 19)]) == 6
+    assert_gapless(await stored(hass, OTHER_STATISTIC_ID), 432 + 6)
     await unload(hass, entry)
 
 
