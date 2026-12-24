@@ -9,7 +9,7 @@ euros — so the ledger parsing lives here (it used to live in the bundled clien
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 SOLAR_WALLET_LEDGER = "SOLAR_WALLET_LEDGER"
@@ -21,7 +21,7 @@ ELECTRICITY_LEDGER = "SPAIN_ELECTRICITY_LEDGER"
 MADRID = ZoneInfo("Europe/Madrid")
 
 
-def _to_date(value: Any) -> Optional[date]:
+def _to_date(value: Any) -> date | None:
     """Parse an ISO-8601 timestamp to a ``date``; ``None`` on missing/invalid.
 
     A timestamp with an offset is converted to Spanish time first, so a period
@@ -40,7 +40,7 @@ def _to_date(value: Any) -> Optional[date]:
     return parsed.date()
 
 
-def _to_euros(cents: Any) -> Optional[float]:
+def _to_euros(cents: Any) -> float | None:
     """Convert an amount in cents to euros; ``None`` on missing/invalid."""
     if cents is None:
         return None
@@ -50,7 +50,7 @@ def _to_euros(cents: Any) -> Optional[float]:
         return None
 
 
-def _find_ledger(ledgers: Any, ledger_type: str) -> Optional[dict[str, Any]]:
+def _find_ledger(ledgers: Any, ledger_type: str) -> dict[str, Any] | None:
     """Return the first ledger of ``ledger_type``, or ``None``."""
     if not isinstance(ledgers, list):
         return None
@@ -60,7 +60,7 @@ def _find_ledger(ledgers: Any, ledger_type: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _latest_statement(ledger: Optional[dict[str, Any]]) -> dict[str, Any]:
+def _latest_statement(ledger: dict[str, Any] | None) -> dict[str, Any]:
     """Return the first statement node of ``ledger``, or ``{}`` if there is none."""
     statements = ledger.get("statements") if ledger else None
     edges = statements.get("edges") if isinstance(statements, dict) else None

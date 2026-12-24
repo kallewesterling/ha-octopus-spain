@@ -7,9 +7,10 @@ on its own. The importer in ``statistics.py`` does the reading and writing.
 from __future__ import annotations
 
 import math
-from datetime import datetime, time, timezone
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime, time
 from decimal import Decimal, InvalidOperation
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from .transform import MADRID
 
@@ -25,7 +26,7 @@ def month_start(now: datetime) -> datetime:
     UTC on summer time, so it falls in the previous UTC day.
     """
     first = now.astimezone(MADRID).date().replace(day=1)
-    return datetime.combine(first, time.min, MADRID).astimezone(timezone.utc)
+    return datetime.combine(first, time.min, MADRID).astimezone(UTC)
 
 
 def parse_measurements(
@@ -59,8 +60,8 @@ def _parse_start(value: Any) -> datetime | None:
         return None
     if start.tzinfo is None:
         # The query asks for timezone "Etc/GMT", so a naive value is UTC.
-        start = start.replace(tzinfo=timezone.utc)
-    start = start.astimezone(timezone.utc)
+        start = start.replace(tzinfo=UTC)
+    start = start.astimezone(UTC)
     if start.minute or start.second or start.microsecond:
         return None
     return start
@@ -99,8 +100,7 @@ def build_statistics(
     """
     stored_sum: dict[datetime, float] = dict(existing)
     stored_use: dict[datetime, float] = {
-        start: total - existing[i][1]
-        for i, (start, total) in enumerate(existing[1:])
+        start: total - existing[i][1] for i, (start, total) in enumerate(existing[1:])
     }
 
     if existing:

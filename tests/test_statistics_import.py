@@ -301,9 +301,7 @@ async def test_misaligned_timestamp_does_not_block_the_import(
 async def test_overlapping_runs_do_not_both_import(hass, coordinator, client) -> None:
     importer = new_importer(hass, coordinator)
 
-    await asyncio.gather(
-        importer.async_import(), importer.async_import()
-    )
+    await asyncio.gather(importer.async_import(), importer.async_import())
     await async_wait_recording_done(hass)
 
     assert client.calls == 21, "one run fetches 28 Feb to 20 March; the other must not"

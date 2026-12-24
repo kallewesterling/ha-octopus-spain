@@ -5,4 +5,8 @@
 # Kept separate on purpose: this pytest plugin blocks network sockets for every
 # test in the session, so the live API tests (pytest -m live) fail with it
 # installed. Use an environment without it for those.
-pytest-homeassistant-custom-component
+#
+# Pinned so that a test run is repeatable: each release of the plugin pins one
+# Home Assistant release, and with it pytest and pytest-asyncio. Dependabot
+# proposes the bumps.
+pytest-homeassistant-custom-component==0.13.375

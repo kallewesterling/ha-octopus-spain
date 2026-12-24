@@ -324,9 +324,7 @@ async def test_names_come_from_the_translation_files(
             assert registered.has_entity_name is True
             assert registered.translation_key == key
             assert registered.original_name == name
-            assert (
-                _state(hass, key, ACCOUNT).name == f"Octopus Energy {ACCOUNT} {name}"
-            )
+            assert _state(hass, key, ACCOUNT).name == f"Octopus Energy {ACCOUNT} {name}"
 
 
 @uses_home_assistant

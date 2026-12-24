@@ -5,10 +5,10 @@ from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
@@ -17,9 +17,6 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
 from octopy.aio import AsyncKrakenGraphQLClient
 
 from .accounts import accounts_unique_id, async_entry_sharing_accounts, entry_accounts
@@ -32,13 +29,11 @@ from .const import (
     CONF_AUTH_TYPE,
     CONF_EMAIL,
     CONF_PASSWORD,
+    COUNTRY,
     DOMAIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-# Octopus deployment this integration targets (see coordinator.COUNTRY).
-COUNTRY = "ES"
 
 
 class _SignInFailed(Exception):
@@ -82,9 +77,15 @@ AUTH_SELECTOR = SelectSelector(
         translation_key="auth_type",
     )
 )
-API_KEY_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD))
-EMAIL_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.EMAIL))
-PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD))
+API_KEY_SELECTOR = TextSelector(
+    TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD)
+)
+EMAIL_SELECTOR = TextSelector(
+    TextSelectorConfig(multiline=False, type=TextSelectorType.EMAIL)
+)
+PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(multiline=False, type=TextSelectorType.PASSWORD)
+)
 
 
 # The forms. A schema's defaults and suggested values are sent to the browser,

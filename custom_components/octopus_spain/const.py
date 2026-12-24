@@ -1,12 +1,18 @@
 """Constants for Octopus Energy Spain."""
+
+from datetime import timedelta
 from typing import Final
 
 DOMAIN = "octopus_spain"
+# Octopus deployment this integration targets. octopy puts the UK, Spain and
+# the others behind a country code; "ES" selects the Spanish (oees-kraken)
+# GraphQL endpoint.
+COUNTRY: Final = "ES"
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
 CONF_APIKEY = "apikey"
 CONF_AUTH_TYPE: Final = "auth_type"
-UPDATE_INTERVAL = 2
+UPDATE_INTERVAL: Final = timedelta(hours=2)
 # Key in the coordinator's data for an account: the hourly consumption of its
 # last update, kept per UTC day as ``{date: measurements}``. A day whose
 # request failed is ``None``; a day without data is ``[]``.

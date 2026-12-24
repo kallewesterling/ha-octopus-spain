@@ -58,7 +58,9 @@ def _account(
 
 
 def test_returns_credit_and_invoice():
-    result = parse_account_summary(_account(elec_balance=500, solar_balance=200, net_total=4500))
+    result = parse_account_summary(
+        _account(elec_balance=500, solar_balance=200, net_total=4500)
+    )
     assert result["octopus_credit"] == 5.0
     assert result["solar_wallet"] == 2.0
     assert result["last_invoice"]["amount"] == 45.0
@@ -71,7 +73,11 @@ def test_no_statements_returns_none_invoice():
     account = {
         "balance": 0,
         "ledgers": [
-            {"ledgerType": ELECTRICITY_LEDGER, "balance": 300, "statements": {"edges": []}}
+            {
+                "ledgerType": ELECTRICITY_LEDGER,
+                "balance": 300,
+                "statements": {"edges": []},
+            }
         ],
     }
     result = parse_account_summary(account)
@@ -110,7 +116,11 @@ def test_solar_wallet_is_read_without_a_statement():
     account = {
         "balance": 0,
         "ledgers": [
-            {"ledgerType": ELECTRICITY_LEDGER, "balance": 300, "statements": {"edges": []}},
+            {
+                "ledgerType": ELECTRICITY_LEDGER,
+                "balance": 300,
+                "statements": {"edges": []},
+            },
             {"ledgerType": SOLAR_LEDGER, "balance": 1234},
         ],
     }
@@ -183,7 +193,9 @@ def test_net_total_missing():
 @pytest.mark.parametrize("total_charges", [None, {"netTotal": None}, "n/a"])
 def test_unusable_total_charges_is_none(total_charges):
     account = _account()
-    account["ledgers"][0]["statements"]["edges"][0]["node"]["totalCharges"] = total_charges
+    account["ledgers"][0]["statements"]["edges"][0]["node"]["totalCharges"] = (
+        total_charges
+    )
     result = parse_account_summary(account)
     assert result["last_invoice"]["amount"] is None
     assert result["octopus_credit"] == 5.0

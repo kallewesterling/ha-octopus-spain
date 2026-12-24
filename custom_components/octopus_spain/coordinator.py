@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta, time
-from typing import Any, Awaitable, Callable, TypeVar
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime, time, timedelta
+from typing import Any, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -10,19 +11,14 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-
 from octopy.aio import AsyncKrakenGraphQLClient
-from octopy.exceptions import GraphQLError, HTTPException, OctopyException
+from octopy.exceptions import GraphQLError, OctopyException
 
 from .auth import API_ERRORS, LoginFailure, is_rate_limited, login_failure
-from .const import HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
+from .const import COUNTRY, HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
 from .lib.transform import parse_account_summary
 
 _LOGGER = logging.getLogger(__name__)
-
-# Octopus deployment this integration targets. octopy unifies UK/Spain/etc.
-# behind a country code; "ES" selects the Spain (oees-kraken) GraphQL endpoint.
-COUNTRY = "ES"
 
 _T = TypeVar("_T")
 
@@ -43,14 +39,12 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             logger=_LOGGER,
             config_entry=config_entry,
             name="Octopus Spain",
-            update_interval=timedelta(hours=UPDATE_INTERVAL),
+            update_interval=UPDATE_INTERVAL,
         )
-        self._hass = hass
         self._email = email
         self._password = password
         self._api_key = api_key
         self._client: AsyncKrakenGraphQLClient | None = None
-        self._data: dict[str, Any] = {}
 
     # ------------------------------------------------------------------ #
     # Auth — reuse HA's shared aiohttp session; octopy sends the token
@@ -58,7 +52,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------------ #
     async def _client_or_login(self, relogin: bool = False) -> AsyncKrakenGraphQLClient:
         if relogin or self._client is None:
-            session = async_get_clientsession(self._hass)
+            session = async_get_clientsession(self.hass)
             self._client = await AsyncKrakenGraphQLClient.login(
                 country=COUNTRY,
                 api_key=self._api_key or None,
@@ -92,7 +86,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # Data
     # ------------------------------------------------------------------ #
     async def _async_update_data(self) -> dict[str, Any]:
-        _LOGGER.info("OctopusCoordinator: starting data update")
+        _LOGGER.debug("OctopusCoordinator: starting data update")
         try:
             await self._client_or_login(relogin=True)
         except API_ERRORS as err:
@@ -117,7 +111,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             accounts = await self._query(lambda c: c.account_numbers())
         except OctopyException as err:
             raise UpdateFailed(f"Could not list accounts: {err}") from err
-        _LOGGER.info(
+        _LOGGER.debug(
             "OctopusCoordinator: found %d account(s): %s", len(accounts), accounts
         )
         if not accounts:
@@ -165,7 +159,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             else:
                 updated += 1
-            _LOGGER.info(
+            _LOGGER.debug(
                 "OctopusCoordinator: account %s data keys=%s",
                 account,
                 list(acc.keys()) if acc else "(empty)",
@@ -196,7 +190,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 fetched = await self.async_fetch_hourly_consumption(
                     account, day_start, day_end
                 )
-                _LOGGER.info(
+                _LOGGER.debug(
                     "OctopusCoordinator: account %s day %s → %d measurements",
                     account,
                     day_cursor,
@@ -213,8 +207,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             new_data[account] = acc
 
-        self._data = new_data
-        _LOGGER.info(
+        _LOGGER.debug(
             "OctopusCoordinator: update complete, data keys=%s", list(new_data.keys())
         )
         return new_data

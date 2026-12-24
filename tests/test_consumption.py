@@ -1,6 +1,6 @@
 """Unit tests for the readings -> cumulative statistics arithmetic (no network)."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -11,7 +11,7 @@ from custom_components.octopus_spain.lib.consumption import (
 )
 
 HOUR = timedelta(hours=1)
-T0 = datetime(2026, 3, 1, tzinfo=timezone.utc)
+T0 = datetime(2026, 3, 1, tzinfo=UTC)
 
 
 def h(n: int) -> datetime:
@@ -67,7 +67,9 @@ def test_hours_missing_from_the_api_keep_their_stored_consumption():
 def test_anchor_row_and_anything_before_it_are_left_alone():
     # Hour 0 is the anchor. A different value for it, or a reading before it,
     # must not be written and must not shift the later sums.
-    rows = build_statistics({h(-1): 9.0, h(0): 5.0, **{h(i): 1.0 for i in range(1, 5)}}, FIVE_STORED)
+    rows = build_statistics(
+        {h(-1): 9.0, h(0): 5.0, **{h(i): 1.0 for i in range(1, 5)}}, FIVE_STORED
+    )
     assert rows == []
 
 
@@ -120,7 +122,7 @@ def test_parse_measurements_last_value_wins_for_a_repeated_hour():
 
 
 def utc(*args: int) -> datetime:
-    return datetime(*args, tzinfo=timezone.utc)
+    return datetime(*args, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(

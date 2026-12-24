@@ -7,7 +7,7 @@ Run only live tests:    pytest -m live -v
 Run only unit tests:    pytest -m "not live" -v
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -15,13 +15,12 @@ import pytest
 pytest.importorskip("octopy.aio")
 from octopy.aio import AsyncKrakenGraphQLClient  # noqa: E402
 
+from custom_components.octopus_spain.const import COUNTRY  # noqa: E402
 from custom_components.octopus_spain.lib.transform import (  # noqa: E402
     parse_account_summary,
 )
 
 pytestmark = pytest.mark.live
-
-COUNTRY = "ES"
 
 
 @pytest.fixture(scope="session")
@@ -77,7 +76,7 @@ class TestLiveAccount:
 
 class TestLiveHourlyConsumption:
     async def test_returns_list(self, authed_client, accounts):
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         start = end - timedelta(days=2)
         result = await authed_client.hourly_consumption(accounts[0], start, end)
 

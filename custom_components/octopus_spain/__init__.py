@@ -1,4 +1,5 @@
-"""Balance Neto"""
+"""Octopus Energy Spain: account balances, last invoice and hourly consumption."""
+
 from __future__ import annotations
 
 import logging
@@ -19,7 +20,7 @@ from .const import (
     LEGACY_AUTH_TYPES,
 )
 from .coordinator import OctopusCoordinator
-from .runtime import OctopusSpainRuntimeData, OctopusSpainConfigEntry
+from .runtime import OctopusSpainConfigEntry, OctopusSpainRuntimeData
 from .statistics import async_setup_statistics
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,14 +50,14 @@ async def async_migrate_entry(
                 AUTH_TYPE_APIKEY if data.get(CONF_APIKEY) else AUTH_TYPE_CREDENTIALS
             )
         data[CONF_AUTH_TYPE] = auth_type
-        hass.config_entries.async_update_entry(
-            entry, data=data, options={}, version=2
-        )
+        hass.config_entries.async_update_entry(entry, data=data, options={}, version=2)
         _LOGGER.debug("Migrated config entry '%s' to version 2", entry.title)
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: OctopusSpainConfigEntry) -> bool:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: OctopusSpainConfigEntry
+) -> bool:
     coordinator = OctopusCoordinator(
         hass,
         entry,
