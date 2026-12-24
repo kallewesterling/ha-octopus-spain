@@ -80,8 +80,14 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
       account has no such ledger, ``None`` when the ledger has no balance.
     - ``octopus_credit``: balance of the electricity ledger; ``None`` when
       there is no electricity ledger or it has no balance.
-    - ``last_invoice``: ``amount``, ``issued``, ``start`` and ``end`` of the
-      first statement on the electricity ledger; all ``None`` without one.
+    - ``last_invoice``: the first statement on the electricity ledger, all
+      ``None`` without one: its totals ``net`` (before tax), ``tax`` and
+      ``gross`` (including tax), its dates ``issued``, ``start`` and ``end``,
+      and ``amount``, which is the net total.
+
+    ``amount`` is what the last-invoice sensor shows. It has always been the
+    net total; whether the gross total is the amount on the invoice has not
+    been compared with a real invoice yet.
 
     Money values are stored in cents by the API and converted to euros here.
     Null or missing fields never raise. A payload that is not a JSON object
@@ -102,7 +108,9 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
 
     invoice = _latest_statement(electricity)
     charges = invoice.get("totalCharges")
-    amount = charges.get("netTotal") if isinstance(charges, dict) else None
+    if not isinstance(charges, dict):
+        charges = {}
+    net = _to_euros(charges.get("netTotal"))
 
     return {
         "solar_wallet": _to_euros(solar.get("balance")) if solar is not None else 0.0,
@@ -110,7 +118,10 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
             _to_euros(electricity.get("balance")) if electricity is not None else None
         ),
         "last_invoice": {
-            "amount": _to_euros(amount),
+            "amount": net,
+            "net": net,
+            "tax": _to_euros(charges.get("taxTotal")),
+            "gross": _to_euros(charges.get("grossTotal")),
             "issued": _to_date(invoice.get("firstIssuedAt")),
             "start": _to_date(invoice.get("startAt")),
             "end": _to_date(invoice.get("endAt")),

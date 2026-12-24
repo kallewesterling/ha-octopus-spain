@@ -18,9 +18,10 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 from octopy.aio import AsyncKrakenGraphQLClient
+from octopy.exceptions import OctopyException
 
 from .accounts import accounts_unique_id, async_entry_sharing_accounts, entry_accounts
-from .auth import API_ERRORS, LoginFailure, login_failure
+from .auth import LoginFailure, login_failure
 from .const import (
     AUTH_OPTIONS,
     AUTH_TYPE_APIKEY,
@@ -60,12 +61,14 @@ async def _async_account_numbers(
             email=data.get(CONF_EMAIL) or None,
             password=data.get(CONF_PASSWORD) or None,
             session=async_get_clientsession(hass),
+            # This client is only used for the request below.
+            keep_credentials=False,
         )
-    except API_ERRORS as err:
+    except OctopyException as err:
         raise _SignInFailed(login_failure(err)) from err
     try:
         return await client.account_numbers()
-    except API_ERRORS as err:
+    except OctopyException as err:
         raise _SignInFailed(LoginFailure.CANNOT_CONNECT) from err
 
 

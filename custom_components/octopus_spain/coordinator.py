@@ -12,9 +12,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from octopy.aio import AsyncKrakenGraphQLClient
-from octopy.exceptions import GraphQLError, OctopyException
+from octopy.exceptions import AuthenticationError, OctopyException
 
-from .auth import API_ERRORS, LoginFailure, is_rate_limited, login_failure
+from .auth import LoginFailure, login_failure
 from .const import COUNTRY, HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
 from .lib.transform import parse_account_summary
 
@@ -59,26 +59,33 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 email=self._email or None,
                 password=self._password or None,
                 session=session,
+                # The credentials stay with the config entry. octopy would keep
+                # a copy for its refresh(), which is not used here: every
+                # update starts with a login of its own.
+                keep_credentials=False,
+            )
+            _LOGGER.debug(
+                "Signed in to Octopus; the token expires at %s",
+                self._client.expires_at,
             )
         return self._client
 
     async def _query(
         self, call: Callable[[AsyncKrakenGraphQLClient], Awaitable[_T]]
     ) -> _T:
-        """Run a GraphQL call, re-logging-in once if the token has expired.
+        """Run a GraphQL call, logging in again once if the token is not accepted.
 
-        An expired token comes back as a GraphQL error, so that is the only
-        failure worth a new login and a second try. An HTTP error (429 and 5xx
-        included), a network error, a timeout and rate limiting are raised as
-        they are: repeating the request would turn one failed request into
-        three while Octopus is down or asking for fewer of them.
+        octopy raises AuthenticationError when Octopus says that the token is
+        invalid or has expired: the only failure that a new login and a second
+        try can fix. Everything else is raised as it is, any other GraphQL
+        error, an HTTP error (429 and 5xx included), a network error, a
+        timeout and rate limiting: repeating the request would turn one failed
+        request into three while Octopus is down or asking for fewer of them.
         """
         client = await self._client_or_login()
         try:
             return await call(client)
-        except GraphQLError as err:
-            if is_rate_limited(err):
-                raise
+        except AuthenticationError:
             client = await self._client_or_login(relogin=True)
             return await call(client)
 
@@ -89,7 +96,7 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug("OctopusCoordinator: starting data update")
         try:
             await self._client_or_login(relogin=True)
-        except API_ERRORS as err:
+        except OctopyException as err:
             self._client = None
             if login_failure(err) is LoginFailure.INVALID_AUTH:
                 # Trying again with the same credentials cannot work. HA stops
@@ -128,9 +135,8 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raw = await self._query(lambda c, a=account: c.account_summary(a))
                 acc = parse_account_summary(raw)
             except (
+                # Everything octopy raises, a timeout included.
                 OctopyException,
-                # octopy does not wrap a request that runs into its timeout.
-                TimeoutError,
                 # A payload of an unexpected shape, from octopy or the parser.
                 # One odd account must not abort the update for the others.
                 KeyError,
@@ -224,11 +230,14 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         failed request from a range that simply has no data (``[]``).
         """
         try:
-            return await self._query(
-                lambda c: c.hourly_consumption(account, start, end)
+            # octopy fetches the whole range, page by page, and raises if it
+            # cannot get to the end of it, so this is never a partial list.
+            # Its result also holds the other properties of the account; the
+            # plain list is the first property's rows, as before.
+            return list(
+                await self._query(lambda c: c.hourly_consumption(account, start, end))
             )
-        except (OctopyException, TimeoutError) as err:
-            # octopy does not wrap a request timeout in an OctopyException.
+        except OctopyException as err:
             _LOGGER.warning(
                 "Failed to fetch hourly consumption for %s (%s to %s): %s",
                 account,
