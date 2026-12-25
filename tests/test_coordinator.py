@@ -7,7 +7,7 @@ skipped when it is not installed.
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,6 +18,7 @@ from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN  # noqa: E402
 from homeassistant.core import HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.util import dt as dt_util  # noqa: E402
 from octopy.exceptions import OctopyException, OctopyTimeout  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -239,6 +240,25 @@ async def test_failed_account_logs_one_warning_without_traceback(
     assert "API down" in records[0].getMessage()
 
 
+async def test_consumption_is_asked_for_the_last_week_in_one_request(
+    hass: HomeAssistant,
+) -> None:
+    """Meter data arrives days late: the last three days were found empty.
+
+    Seven UTC days up to and including today, in one call; octopy fetches the
+    pages.
+    """
+    client = _client({ACCOUNT: _summary()})
+    async with _loaded(hass, client):
+        calls = client.hourly_consumption.await_args_list
+        assert len(calls) == 1
+        account, start, end = calls[0].args
+        assert account == ACCOUNT
+        tomorrow = dt_util.utcnow().date() + timedelta(days=1)
+        assert end == datetime.combine(tomorrow, time.min, UTC)
+        assert end - start == timedelta(days=7)
+
+
 async def test_failed_account_still_gets_fresh_consumption(
     hass: HomeAssistant,
 ) -> None:
@@ -262,8 +282,7 @@ async def test_failed_account_still_gets_fresh_consumption(
         assert data["solar_wallet"] == 2.0
         assert data["octopus_credit"] == 5.0
         assert data["last_invoice"]["amount"] == 45.0
-        assert data["hourly_consumption"]
-        assert data["hourly_consumption"][-1] == measurement
+        assert data["hourly_consumption"] == [measurement]
 
 
 @pytest.mark.parametrize(
