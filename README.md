@@ -112,16 +112,17 @@ tienen valor.
 ### Último consumo horario
 
 Este sensor no es un contador ni una medida en tiempo real. Es una sola lectura: el consumo de la hora más reciente
-entre las que Octopus ha devuelto para hoy y los dos días anteriores (días en UTC). Esa lectura suele tener un día o
-más de antigüedad.
+entre las que Octopus ha devuelto para los últimos siete días (días en UTC, hoy incluido). Esa lectura suele tener
+varios días de antigüedad, porque los datos del contador llegan con retraso; el atributo `start_time` dice de cuándo
+es.
 
 Sus atributos son:
 
 - `start_time` y `end_time`: la hora a la que corresponde la lectura.
 - `unit`: la unidad que indica Octopus.
-- `measurement_count`: cuántas lecturas ha devuelto Octopus para esos tres días.
+- `measurement_count`: cuántas lecturas ha devuelto Octopus para esos siete días.
 
-Si Octopus no ha devuelto ninguna lectura para esos tres días, el estado es desconocido (`unknown`).
+Si Octopus no ha devuelto ninguna lectura para esos siete días, el estado es desconocido (`unknown`).
 
 Para ver el consumo hora a hora, usa la estadística que se explica en
 [Consumo en el panel de Energía](#consumo-en-el-panel-de-energía).

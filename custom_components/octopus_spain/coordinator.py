@@ -15,7 +15,13 @@ from octopy.aio import AsyncKrakenGraphQLClient
 from octopy.exceptions import AuthenticationError, OctopyException
 
 from .auth import LoginFailure, login_failure
-from .const import COUNTRY, HOURLY_CONSUMPTION_DAYS, UPDATE_INTERVAL
+from .const import (
+    CONSUMPTION_WINDOW_DAYS,
+    COUNTRY,
+    HOURLY_CONSUMPTION_DAYS,
+    UPDATE_INTERVAL,
+)
+from .lib.consumption import split_by_utc_day
 from .lib.transform import parse_account_summary
 
 _LOGGER = logging.getLogger(__name__)
@@ -180,35 +186,50 @@ class OctopusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"last error: {last_error!r}"
             ) from last_error
 
+        # The consumption is fetched on every update, also for an account that
+        # kept its previous values above: the UTC days up to today, in one
+        # call (octopy fetches the pages). Meter data arrives days late, which
+        # is why the window is as long as it is.
+        today = dt_util.utcnow().date()
+        window = [
+            today - timedelta(days=back)
+            for back in reversed(range(CONSUMPTION_WINDOW_DAYS))
+        ]
+        window_start = datetime.combine(window[0], time.min, dt_util.UTC)
+        window_end = datetime.combine(today, time.min, dt_util.UTC) + timedelta(days=1)
         for account in accounts:
             acc = summaries[account]
-            # The consumption is fetched on every update, also for an account
-            # that kept its previous values above: the three UTC days up to
-            # today, one request each. The results are kept per day as well,
-            # with None for a request that failed, so that the statistics
-            # importer can use them instead of making the same requests.
-            days: dict[date, list[dict[str, Any]] | None] = {}
-            today = dt_util.utcnow().date()
-            day_cursor = today - timedelta(days=2)
-            while day_cursor <= today:
-                day_start = datetime.combine(day_cursor, time.min, dt_util.UTC)
-                day_end = day_start + timedelta(days=1)
-                fetched = await self.async_fetch_hourly_consumption(
-                    account, day_start, day_end
-                )
+            fetched = await self.async_fetch_hourly_consumption(
+                account, window_start, window_end
+            )
+            # The answer is kept per day as well, so that the statistics
+            # importer can use it instead of asking again. A request that
+            # failed is None for every day of it, which the importer tells
+            # from a day without readings ([]).
+            days: dict[date, list[dict[str, Any]] | None]
+            if fetched is None:
+                days = dict.fromkeys(window)
+            else:
+                days, unplaced = split_by_utc_day(fetched, window)
+                if unplaced:
+                    _LOGGER.warning(
+                        "Account %s: %d of %d consumption reading(s) have no "
+                        "usable start or lie outside %s to %s; they are left "
+                        "out of the statistics",
+                        account,
+                        unplaced,
+                        len(fetched),
+                        window[0],
+                        today,
+                    )
                 _LOGGER.debug(
-                    "OctopusCoordinator: account %s day %s → %d measurements",
+                    "OctopusCoordinator: account %s, %s to %s → %d measurements",
                     account,
-                    day_cursor,
-                    len(fetched) if fetched else 0,
+                    window[0],
+                    today,
+                    len(fetched),
                 )
-                days[day_cursor] = fetched
-                day_cursor += timedelta(days=1)
-            acc["hourly_consumption"] = [
-                measurement
-                for fetched in days.values()
-                for measurement in fetched or []
-            ]
+            acc["hourly_consumption"] = fetched or []
             acc[HOURLY_CONSUMPTION_DAYS] = days
 
             new_data[account] = acc

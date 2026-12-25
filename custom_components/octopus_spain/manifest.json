@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/kallewesterling/ha-octopus-spain/issues",
   "loggers": ["octopy"],
   "requirements": ["octopus-kraken[async]==0.3.0"],
-  "version": "0.5.0"
+  "version": "0.5.1"
 }
