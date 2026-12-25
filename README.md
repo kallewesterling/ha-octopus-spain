@@ -88,24 +88,23 @@ actualización.
 
 ### Última factura
 
-El importe es, por ahora, el total que la API de Octopus da como neto, es decir, antes de impuestos. Puede ser menor
-que lo que te han cobrado. Está pendiente de revisar en la
-[incidencia 8](https://github.com/kallewesterling/ha-octopus-spain/issues/8).
+El estado es el importe total de la última factura de electricidad, con impuestos: lo que Octopus te ha facturado.
 
 El sensor tiene tres atributos que son fechas, en horario de España:
 
-- `Inicio`: inicio del periodo facturado.
-- `Fin`: fin del periodo facturado.
+- `Inicio`: primer día facturado.
+- `Fin`: fin del periodo facturado. Si los cargos de la factura acaban a medianoche, es el día siguiente al último
+  día facturado.
 - `Emitida`: fecha de emisión de la factura.
 
 Y tres con los totales de la factura, en euros:
 
-- `Importe neto`: total antes de impuestos. Es el mismo valor que el estado del sensor.
+- `Importe neto`: total antes de impuestos.
 - `Impuestos`: total de impuestos.
-- `Importe bruto`: total con impuestos.
+- `Importe bruto`: total con impuestos. Es el mismo valor que el estado del sensor.
 
-Si comparas `Importe bruto` con el total de una factura tuya, cuenta en la incidencia 8 si coinciden: es el dato que
-falta para decidir qué importe debe mostrar el sensor.
+Hasta la versión 0.4.0 el sensor leía un tipo de documento que las cuentas españolas no usan, y se quedaba en
+desconocido (`unknown`). Las facturas de gas todavía no se muestran.
 
 Si la cuenta aún no tiene ninguna factura, el estado del sensor es desconocido (`unknown`) y los atributos no
 tienen valor.
