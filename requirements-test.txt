@@ -5,4 +5,4 @@ aiohttp
 # Home Assistant is needed because importing the integration package pulls in HA.
 homeassistant
 # The API client (PyPI: octopus-kraken; imports as octopy).
-octopus-kraken[async]==0.2.0
+octopus-kraken[async]==0.3.0

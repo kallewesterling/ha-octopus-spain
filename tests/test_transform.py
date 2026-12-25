@@ -228,6 +228,68 @@ def test_unusable_total_charges_gives_no_totals(total_charges):
     assert (invoice["net"], invoice["tax"], invoice["gross"]) == (None, None, None)
 
 
+# --- Balances: balanceDetails replaces the deprecated balance -----------------
+#
+# Kraken has deprecated ``balance`` in favour of
+# ``balanceDetails.amountAsMinorUnits``; octopy 0.3.0 asks for both. With real
+# accounts the two were the same number and the new one an integer. The values
+# differ here only to show which one is read.
+
+
+def _with_balance_details(electricity, solar):
+    account = _account(elec_balance=500, solar_balance=200)
+    account["ledgers"][0]["balanceDetails"] = electricity
+    account["ledgers"][1]["balanceDetails"] = solar
+    return parse_account_summary(account)
+
+
+def test_balances_are_read_from_balance_details():
+    result = _with_balance_details(
+        {"amountAsMinorUnits": 700}, {"amountAsMinorUnits": 300}
+    )
+
+    assert result["octopus_credit"] == 7.0
+    assert result["solar_wallet"] == 3.0
+
+
+def test_balance_details_as_a_string_of_digits_is_accepted():
+    """The schema types the field BigInt, which some servers send as a string."""
+    result = _with_balance_details(
+        {"amountAsMinorUnits": "700"}, {"amountAsMinorUnits": "-300"}
+    )
+
+    assert result["octopus_credit"] == 7.0
+    assert result["solar_wallet"] == -3.0
+
+
+def test_a_zero_in_balance_details_is_a_balance_of_zero():
+    result = _with_balance_details({"amountAsMinorUnits": 0}, {"amountAsMinorUnits": 0})
+
+    assert result["octopus_credit"] == 0.0
+    assert result["solar_wallet"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "details",
+    [None, {}, {"amountAsMinorUnits": None}, "n/a", {"amountAsMinorUnits": "n/a"}],
+)
+def test_unusable_balance_details_fall_back_to_balance(details):
+    result = _with_balance_details(details, details)
+
+    assert result["octopus_credit"] == 5.0
+    assert result["solar_wallet"] == 2.0
+
+
+def test_no_balance_at_all_is_none():
+    account = _account(elec_balance=None, solar_balance=None)
+    account["ledgers"][0]["balanceDetails"] = None
+
+    result = parse_account_summary(account)
+
+    assert result["octopus_credit"] is None
+    assert result["solar_wallet"] is None
+
+
 # --- Invoices: what Spanish ledgers are billed with ---------------------------
 #
 # A ledger has statements or invoices. On the real accounts looked at on
