@@ -80,6 +80,8 @@ class FakeClient:
 
     def __init__(self) -> None:
         self.accounts = [ACCOUNT]
+        # When the token runs out, which the coordinator logs after a login.
+        self.expires_at: datetime | None = None
         # 1 March 00:00 up to and including 18 March 23:00: 432 hours.
         self.rows: dict[datetime, str] = {
             MONTH_START + i * HOUR: "1.0" for i in range(18 * 24)
