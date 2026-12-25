@@ -62,8 +62,9 @@ HOUR = timedelta(hours=1)
 # The key of the coordinator's per-day results, spelled out on purpose: it is
 # part of what the coordinator promises the importer.
 DAYS_KEY = "hourly_consumption_days"
-# What one coordinator update requests at NOW: the three UTC days up to today.
-COORDINATOR_DAYS = [(ACCOUNT, date(2026, 3, day)) for day in (18, 19, 20)]
+# What one coordinator update requests at NOW: the seven UTC days up to today,
+# in one request.
+COORDINATOR_DAYS = [(ACCOUNT, date(2026, 3, day)) for day in range(14, 21)]
 
 pytestmark = pytest.mark.freeze_time(NOW)
 
@@ -90,9 +91,12 @@ class FakeClient:
         self.fail_summary = False
         self.fail_summary_accounts: set[str] = set()
         self.calls = 0
-        # (account, UTC day) of every consumption request, in order.
+        # (account, UTC day) for every day of every consumption request, in
+        # order: a request for a week is recorded like seven for a day each.
         self.requests: list[tuple[str, date]] = []
-        # A request for this day of the month waits until ``release`` is set.
+        # How many days each request covered, which tells those two apart.
+        self.call_days: list[int] = []
+        # A request covering this day of the month waits until ``release`` is set.
         self.hold_day: int | None = None
         self.release = asyncio.Event()
         self.holding = 0
@@ -108,16 +112,22 @@ class FakeClient:
 
     async def hourly_consumption(self, account, start, end, **kwargs):
         self.calls += 1
-        self.requests.append((account, date(start.year, start.month, start.day)))
+        covered = []
+        day_start = start
+        while day_start < end:
+            covered.append(day_start.day)
+            self.requests.append((account, day_start.date()))
+            day_start += timedelta(days=1)
+        self.call_days.append(len(covered))
         await asyncio.sleep(0)
-        if start.day == self.hold_day:
+        if self.hold_day in covered:
             self.holding += 1
             try:
                 await self.release.wait()
             except asyncio.CancelledError:
                 self.cancelled += 1
                 raise
-        if start.day in self.fail_days:
+        if self.fail_days.intersection(covered):
             raise OctopyException("simulated API failure")
         return [
             {
@@ -465,12 +475,14 @@ async def test_unload_cancels_the_import_and_a_reload_imports(
 async def test_first_import_only_requests_days_the_coordinator_did_not(
     hass, entry, client
 ) -> None:
-    """The backfill takes the coordinator's three days and asks for the rest."""
+    """The backfill takes the coordinator's week and asks for the rest."""
     await set_up(hass, entry)
 
     backfill = [(ACCOUNT, date(2026, 2, 28))]
-    backfill += [(ACCOUNT, date(2026, 3, day)) for day in range(1, 18)]
+    backfill += [(ACCOUNT, date(2026, 3, day)) for day in range(1, 14)]
     assert client.requests == COORDINATOR_DAYS + backfill
+    # The coordinator's week is one request; the importer asks day by day.
+    assert client.call_days == [7] + [1] * 14
     assert_gapless(await stored(hass), 432)
     await unload(hass, entry)
 
@@ -478,15 +490,17 @@ async def test_first_import_only_requests_days_the_coordinator_did_not(
 async def test_normal_cycle_makes_no_requests_beyond_the_coordinators(
     hass, entry, client
 ) -> None:
-    """The importer needs the last three days; the coordinator just read them."""
+    """The importer needs the last few days; the coordinator just read them."""
     coordinator = await set_up(hass, entry)
     for hour in range(6):
         client.rows[at(19, hour)] = "1.0"
     client.requests.clear()
+    client.call_days.clear()
 
     await refresh(hass, coordinator)
 
     assert client.requests == COORDINATOR_DAYS
+    assert client.call_days == [7]
     assert_gapless(await stored(hass), 432 + 6)
     await unload(hass, entry)
 
@@ -494,46 +508,65 @@ async def test_normal_cycle_makes_no_requests_beyond_the_coordinators(
 async def test_daily_look_back_only_requests_days_the_coordinator_did_not(
     hass, entry, client, freezer
 ) -> None:
-    """The look-back asks for the days before the coordinator's three."""
+    """The look-back asks for the days before the coordinator's week."""
     coordinator = await set_up(hass, entry)
     del client.rows[at(12, 10)]
     client.requests.clear()
+    client.call_days.clear()
     await refresh(hass, coordinator)
     assert client.requests == COORDINATOR_DAYS, "no look-back twice in a day"
 
     client.rows[at(12, 10)] = "3.0"
     client.requests.clear()
+    client.call_days.clear()
     freezer.tick(timedelta(days=1))
     await refresh(hass, coordinator)
 
     # Ten days back from the newest stored hour, 18 March, up to today.
-    looked_back = [(ACCOUNT, date(2026, 3, day)) for day in range(8, 19)]
-    updated = [(ACCOUNT, date(2026, 3, day)) for day in (19, 20, 21)]
+    looked_back = [(ACCOUNT, date(2026, 3, day)) for day in range(8, 15)]
+    updated = [(ACCOUNT, date(2026, 3, day)) for day in range(15, 22)]
     assert client.requests == updated + looked_back
+    assert client.call_days == [7] + [1] * 7
     rows = await stored(hass)
     assert rows[at(12, 10)] == 11 * 24 + 10 + 3
     assert rows[at(18, 23)] == 432 + 2
     await unload(hass, entry)
 
 
-async def test_coordinator_keeps_each_day_and_tells_failed_from_empty(
+async def test_coordinator_keeps_the_week_by_day(hass, entry, client) -> None:
+    """One answer, kept per UTC day for the importer; a day without rows is []."""
+    coordinator = await set_up(hass, entry)
+
+    data = coordinator.data[ACCOUNT]
+    days = data[DAYS_KEY]
+    assert list(days) == [date(2026, 3, day) for day in range(14, 21)]
+    for day in range(14, 19):
+        assert [m["startAt"] for m in days[date(2026, 3, day)]] == [
+            at(day, hour).isoformat() for hour in range(24)
+        ]
+    # The API has nothing for the last two days yet: empty, not failed.
+    assert days[date(2026, 3, 19)] == []
+    assert days[date(2026, 3, 20)] == []
+    # The flat list is the whole answer, in the API's order.
+    assert [m["startAt"] for m in data["hourly_consumption"]] == [
+        at(day, hour).isoformat() for day in range(14, 19) for hour in range(24)
+    ]
+    assert set(data["hourly_consumption"][-1]) == {"startAt", "endAt", "value", "unit"}
+    await unload(hass, entry)
+
+
+async def test_coordinator_marks_every_day_failed_when_the_request_fails(
     hass, entry, client
 ) -> None:
-    """A failed day is None and an empty one is []; the flat list is unchanged."""
+    """The week is one request, so its days fail together: None, never []."""
     client.fail_days = {19}
 
     coordinator = await set_up(hass, entry)
 
     data = coordinator.data[ACCOUNT]
-    days = data[DAYS_KEY]
-    assert list(days) == [date(2026, 3, 18), date(2026, 3, 19), date(2026, 3, 20)]
-    assert [m["startAt"] for m in days[date(2026, 3, 18)]] == [
-        at(18, hour).isoformat() for hour in range(24)
-    ]
-    assert days[date(2026, 3, 19)] is None
-    assert days[date(2026, 3, 20)] == []
-    assert data["hourly_consumption"] == days[date(2026, 3, 18)]
-    assert set(data["hourly_consumption"][-1]) == {"startAt", "endAt", "value", "unit"}
+    assert list(data[DAYS_KEY]) == [date(2026, 3, day) for day in range(14, 21)]
+    assert set(data[DAYS_KEY].values()) == {None}
+    assert data["hourly_consumption"] == []
     await unload(hass, entry)
 
 
@@ -562,10 +595,10 @@ async def test_days_are_fetched_again_not_kept_when_the_summary_fails(
     await unload(hass, entry)
 
 
-async def test_day_the_coordinator_failed_to_fetch_stops_the_import(
+async def test_days_the_coordinator_failed_to_fetch_stop_the_import(
     hass, entry, client
 ) -> None:
-    """Like a failed request of the importer's own: nothing past that day."""
+    """Like a failed request of the importer's own: nothing past a failed day."""
     coordinator = await set_up(hass, entry)
     for hour in range(24):
         client.rows[at(19, hour)] = "1.0"
@@ -578,7 +611,7 @@ async def test_day_the_coordinator_failed_to_fetch_stops_the_import(
 
     assert client.requests == COORDINATOR_DAYS, "the importer must not ask again"
     rows = await stored(hass)
-    assert max(rows) == at(18, 23), "nothing may be imported after the failed day"
+    assert max(rows) == at(18, 23), "nothing may be imported from a failed request"
     assert_gapless(rows, 432)
 
     client.fail_days = set()

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -49,6 +49,38 @@ def parse_measurements(
             continue
         readings[start] = value
     return readings, skipped
+
+
+def split_by_utc_day(
+    measurements: Iterable[Any], days: Iterable[date]
+) -> tuple[dict[date, list[Any]], int]:
+    """Sort API measurement nodes into ``days`` by the UTC day they start in.
+
+    Returns ``{day: [nodes]}`` with every one of ``days`` present, in the
+    order given and empty when it has no node, and the number of nodes that
+    could not be placed: no readable start, or a start outside ``days``.
+
+    A node that starts off the hour is kept; ``parse_measurements`` is what
+    judges whether a node can be imported.
+    """
+    by_day: dict[date, list[Any]] = {day: [] for day in days}
+    unplaced = 0
+    for node in measurements:
+        start = node.get("startAt") if isinstance(node, Mapping) else None
+        try:
+            parsed = datetime.fromisoformat(start)
+        except (TypeError, ValueError):
+            unplaced += 1
+            continue
+        if parsed.tzinfo is None:
+            # The query asks for timezone "Etc/GMT", so a naive value is UTC.
+            parsed = parsed.replace(tzinfo=UTC)
+        day = parsed.astimezone(UTC).date()
+        if day in by_day:
+            by_day[day].append(node)
+        else:
+            unplaced += 1
+    return by_day, unplaced
 
 
 def _parse_start(value: Any) -> datetime | None:

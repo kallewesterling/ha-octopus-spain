@@ -1,6 +1,6 @@
 """Unit tests for the readings -> cumulative statistics arithmetic (no network)."""
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -8,6 +8,7 @@ from custom_components.octopus_spain.lib import consumption
 from custom_components.octopus_spain.lib.consumption import (
     build_statistics,
     parse_measurements,
+    split_by_utc_day,
 )
 
 HOUR = timedelta(hours=1)
@@ -156,3 +157,70 @@ def test_month_start_takes_any_time_zone() -> None:
     now = utc(2026, 6, 30, 22, 30).astimezone(tokyo)
 
     assert consumption.month_start(now) == utc(2026, 6, 30, 22)
+
+
+# --- One answer for several days, split by UTC day ----------------------------
+
+WEEK = [date(2026, 3, day) for day in range(14, 21)]
+
+
+def _row(start: str | None) -> dict:
+    return {"startAt": start, "value": "1.0", "unit": "kwh"}
+
+
+def test_split_gives_every_day_of_the_window_its_rows():
+    rows = [
+        _row("2026-03-14T00:00:00+00:00"),
+        _row("2026-03-14T23:00:00+00:00"),
+        _row("2026-03-17T12:00:00+00:00"),
+    ]
+
+    by_day, unplaced = split_by_utc_day(rows, WEEK)
+
+    assert list(by_day) == WEEK
+    assert by_day[date(2026, 3, 14)] == rows[:2]
+    assert by_day[date(2026, 3, 17)] == rows[2:]
+    # A day without rows is empty, which is not the same as a failed request.
+    assert by_day[date(2026, 3, 20)] == []
+    assert unplaced == 0
+
+
+def test_split_goes_by_the_utc_day_of_the_start():
+    """Spanish midnight is 23:00 UTC of the day before in winter."""
+    rows = [_row("2026-03-17T00:00:00+01:00"), _row("2026-03-17T12:00:00")]
+
+    by_day, _ = split_by_utc_day(rows, WEEK)
+
+    assert by_day[date(2026, 3, 16)] == rows[:1]
+    # Without an offset the start is UTC, as the query asks for.
+    assert by_day[date(2026, 3, 17)] == rows[1:]
+
+
+def test_split_keeps_a_row_that_does_not_start_on_the_hour():
+    """It is for the importer to skip and report, as it does for its own requests."""
+    rows = [_row("2026-03-18T00:39:44.102000+00:00")]
+
+    by_day, unplaced = split_by_utc_day(rows, WEEK)
+
+    assert by_day[date(2026, 3, 18)] == rows
+    assert unplaced == 0
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _row(None),
+        _row("not a time"),
+        _row(20260318),
+        {"value": "1.0"},
+        "not a row",
+        # Outside the window that was asked for.
+        _row("2026-03-13T23:00:00+00:00"),
+        _row("2026-03-21T00:00:00+00:00"),
+    ],
+)
+def test_split_counts_rows_it_cannot_place(row):
+    by_day, unplaced = split_by_utc_day([row], WEEK)
+
+    assert all(rows == [] for rows in by_day.values())
+    assert unplaced == 1
