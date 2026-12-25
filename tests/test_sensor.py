@@ -837,11 +837,13 @@ def _sensor_names(language: str) -> dict:
 
 @pytest.mark.parametrize("language", ["en", "es"])
 def test_translation_file_names_every_sensor(language: str) -> None:
-    """Each file has exactly one name for each of the four sensors."""
+    """Each file has exactly one name for each sensor, the gas ones included."""
+    names = NAMES[language] | GAS_NAMES[language]
     assert _sensor_names(language) == {
-        key: {"name": name} for key, name in NAMES[language].items()
+        key: {"name": name} for key, name in names.items()
     }
 
 
 def test_both_languages_name_the_same_sensors() -> None:
-    assert set(_sensor_names("en")) == set(_sensor_names("es")) == set(KEYS)
+    every_key = {*KEYS, *GAS_NAMES["en"]}
+    assert set(_sensor_names("en")) == set(_sensor_names("es")) == every_key
