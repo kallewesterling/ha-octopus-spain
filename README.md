@@ -16,22 +16,40 @@ de uno o varios días atrás.
 
 - Home Assistant 2025.11.0 o posterior.
 - Una cuenta de cliente de Octopus Energy España.
-- [HACS](https://hacs.xyz/), si quieres instalarla con HACS.
+- Para instalarla desde el Marketplace, Home Assistant 2026.11 o posterior y una cuenta de GitHub. En versiones
+  anteriores, [HACS](https://hacs.xyz/). También se puede instalar a mano, sin ninguno de los dos.
 
 ## Instalación
 
-### Con HACS
+### Con el Marketplace (Home Assistant 2026.11 o posterior)
 
-Añade este repositorio a HACS como repositorio personalizado. Este botón lo abre en el HACS de tu Home Assistant:
+Desde la versión 2026.11, Home Assistant incluye HACS con el nombre de
+[Marketplace](https://www.home-assistant.io/integrations/marketplace/). Este botón abre este repositorio en el
+Marketplace de tu Home Assistant:
 
-[![Abre tu Home Assistant y añade este repositorio a HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kallewesterling&repository=ha-octopus-spain&category=integration)
+[![Abre este repositorio en el Marketplace de tu Home Assistant.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=kallewesterling&repository=ha-octopus-spain&category=integration)
 
 También puedes hacerlo a mano:
 
+1. Ve a _Ajustes > Marketplace_ y elige la opción de añadir desde un enlace (en inglés, _Add from link_).
+2. Pega la URL `https://github.com/kallewesterling/ha-octopus-spain` y añádela. Si aún no has conectado tu cuenta de
+   GitHub, el Marketplace te lo pide: la necesita para los repositorios que no están en su catálogo.
+3. Abre «Octopus Spain (octopy)» en la lista e instálala. El nombre lleva «(octopy)» para distinguirla de la
+   integración original, que se llama «Octopus Spain».
+
+Si ya la tenías instalada con HACS, no hace falta que la instales otra vez: Home Assistant la pasa al Marketplace al
+actualizarse a la versión 2026.11.
+
+Las versiones nuevas aparecen en _Ajustes > Actualizaciones_. Pueden tardar hasta 48 horas, porque es cada cuánto
+consulta el Marketplace los repositorios añadidos desde un enlace. Después de actualizar, reinicia Home Assistant.
+
+### Con HACS (Home Assistant 2026.10 o anterior)
+
+HACS no se puede instalar en Home Assistant 2026.11 o posterior.
+
 1. En HACS, abre el menú de los tres puntos y entra en los repositorios personalizados.
 2. Pega la URL `https://github.com/kallewesterling/ha-octopus-spain`, elige el tipo _Integración_ y añádelo.
-3. Busca «Octopus Spain (octopy)» en HACS y descárgala. El nombre lleva «(octopy)» para distinguirla de la
-   integración original, que en HACS se llama «Octopus Spain».
+3. Busca «Octopus Spain (octopy)» en HACS y descárgala.
 4. Reinicia Home Assistant.
 
 ### Manual
