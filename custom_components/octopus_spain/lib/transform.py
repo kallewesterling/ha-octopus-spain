@@ -60,6 +60,22 @@ def _to_euros(cents: Any) -> float | None:
         return None
 
 
+def _balance(ledger: dict[str, Any]) -> float | None:
+    """Return the balance of ``ledger`` in euros; ``None`` when it has none.
+
+    Read from ``balanceDetails.amountAsMinorUnits``, which replaces the
+    ``balance`` field Kraken has deprecated (removal on or after 2027-12-01).
+    ``balance`` is still the fallback: with real accounts the two were the
+    same number.
+    """
+    details = ledger.get("balanceDetails")
+    if isinstance(details, dict):
+        amount = _to_euros(details.get("amountAsMinorUnits"))
+        if amount is not None:
+            return amount
+    return _to_euros(ledger.get("balance"))
+
+
 def _find_ledger(ledgers: Any, ledger_type: str) -> dict[str, Any] | None:
     """Return the first ledger of ``ledger_type``, or ``None``."""
     if not isinstance(ledgers, list):
@@ -175,10 +191,8 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
     gross = _to_euros(charges.get("grossTotal"))
 
     return {
-        "solar_wallet": _to_euros(solar.get("balance")) if solar is not None else 0.0,
-        "octopus_credit": (
-            _to_euros(electricity.get("balance")) if electricity is not None else None
-        ),
+        "solar_wallet": _balance(solar) if solar is not None else 0.0,
+        "octopus_credit": _balance(electricity) if electricity is not None else None,
         "last_invoice": {
             "amount": gross,
             "net": _to_euros(charges.get("netTotal")),
