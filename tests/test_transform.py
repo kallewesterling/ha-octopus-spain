@@ -233,9 +233,10 @@ def test_unusable_total_charges_gives_no_totals(total_charges):
 # --- Balances: balanceDetails replaces the deprecated balance -----------------
 #
 # Kraken has deprecated ``balance`` in favour of
-# ``balanceDetails.amountAsMinorUnits``; octopy 0.3.0 asks for both. With real
-# accounts the two were the same number and the new one an integer. The values
-# differ here only to show which one is read.
+# ``balanceDetails.amountAsMinorUnits``. octopy 0.3.0 asked for both; from
+# 0.3.1 it asks only for the new one and fills ``balance`` in from it. With
+# real accounts the two were the same number and the new one an integer. The
+# values differ here only to show which one is read.
 
 
 def _with_balance_details(electricity, solar):
