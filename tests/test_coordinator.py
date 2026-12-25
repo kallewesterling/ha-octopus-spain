@@ -73,7 +73,7 @@ def _entry() -> MockConfigEntry:
 def _summary(
     credit: int = 500,
     wallet: int = 200,
-    net_total: int = 4500,
+    gross_total: int = 4500,
     month: int = 1,
 ) -> dict:
     """A raw account summary whose latest invoice covers ``month`` of 2026.
@@ -93,7 +93,7 @@ def _summary(
                                 "firstIssuedAt": f"2026-{month + 1:02d}-01T10:00:00+01:00",
                                 "startAt": f"2026-{month:02d}-01T12:00:00+01:00",
                                 "endAt": f"2026-{month:02d}-28T12:00:00+01:00",
-                                "totalCharges": {"netTotal": net_total},
+                                "totalCharges": {"grossTotal": gross_total},
                             }
                         }
                     ]
@@ -111,7 +111,7 @@ FIRST_INVOICE_DATES = {
     "Fin": date(2026, 1, 28),
     "Emitida": date(2026, 2, 1),
 }
-_NEW_SUMMARY = {"credit": 600, "wallet": 300, "net_total": 5000, "month": 2}
+_NEW_SUMMARY = {"credit": 600, "wallet": 300, "gross_total": 5000, "month": 2}
 NEW = {"solar_wallet": "3.0", "octopus_credit": "6.0", "last_invoice": "50.0"}
 NEW_INVOICE_DATES = {
     "Inicio": date(2026, 2, 1),

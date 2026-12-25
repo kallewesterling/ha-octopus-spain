@@ -79,7 +79,7 @@ def _client(*accounts: str) -> AsyncMock:
                                 "firstIssuedAt": "2026-02-01T10:00:00+00:00",
                                 "startAt": "2026-01-01T00:00:00+00:00",
                                 "endAt": "2026-01-31T23:59:59+00:00",
-                                "totalCharges": {"netTotal": 4500},
+                                "totalCharges": {"grossTotal": 4500},
                             }
                         }
                     ]
