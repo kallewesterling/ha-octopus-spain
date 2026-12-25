@@ -13,6 +13,7 @@ from custom_components.octopus_spain.lib.transform import parse_account_summary
 
 ELECTRICITY_LEDGER = "SPAIN_ELECTRICITY_LEDGER"
 SOLAR_LEDGER = "SOLAR_WALLET_LEDGER"
+GAS_LEDGER = "SPAIN_GAS_LEDGER"
 NO_INVOICE = {
     "amount": None,
     "net": None,
@@ -104,7 +105,7 @@ def test_empty_account_returns_empty():
         {"balance": 0},
         {"balance": 0, "ledgers": None},
         {"balance": 0, "ledgers": []},
-        # Neither of the two ledgers the sensors are built from.
+        # None of the ledgers the sensors are built from.
         {"balance": 0, "ledgers": [{"ledgerType": "OTHER_LEDGER", "balance": 100}]},
     ],
 )
@@ -139,17 +140,18 @@ def test_solar_wallet_is_read_without_a_statement():
 
 
 @pytest.mark.parametrize("statements", [{"edges": []}, None])
-def test_no_solar_ledger_is_zero_with_or_without_a_statement(statements):
+def test_no_solar_ledger_means_no_solar_wallet(statements):
+    """Not 0: an account without the ledger has no wallet to show a balance of."""
     with_statement = _account()
     del with_statement["ledgers"][1]
-    assert parse_account_summary(with_statement)["solar_wallet"] == 0.0
+    assert "solar_wallet" not in parse_account_summary(with_statement)
 
     without_statement = {
         "ledgers": [
             {"ledgerType": ELECTRICITY_LEDGER, "balance": 300, "statements": statements}
         ]
     }
-    assert parse_account_summary(without_statement)["solar_wallet"] == 0.0
+    assert "solar_wallet" not in parse_account_summary(without_statement)
 
 
 def test_solar_balance_none_is_none_and_credit_is_kept():
@@ -346,11 +348,12 @@ def test_last_invoice_is_read_from_the_invoices_of_a_ledger_without_statements()
         "net": 40.0,
         "tax": 8.4,
         "gross": 48.4,
-        # In Spanish time: issued at 22:15 on the 12th, and the charges run
-        # from midnight to midnight.
+        # In Spanish time: issued at 22:15 on the 12th. The charges run from
+        # midnight on 9 February to midnight on 10 March, so 9 March is the
+        # last day billed.
         "issued": date(2026, 3, 12),
         "start": date(2026, 2, 9),
-        "end": date(2026, 3, 10),
+        "end": date(2026, 3, 9),
     }
     # The balances do not depend on where the bill comes from.
     assert result["octopus_credit"] == 5.0
@@ -422,6 +425,140 @@ def test_unusable_invoices_leave_the_statement_in_place(invoices):
 
 def test_a_ledger_with_neither_kind_of_bill_has_no_invoice():
     assert parse_account_summary(_invoiced_account([]))["last_invoice"] == NO_INVOICE
+
+
+# --- The end of a bill is the last day it covers --------------------------------
+#
+# The charges of the real invoices seen run from one Spanish midnight to
+# another, and the next invoice starts at the instant this one ends. The
+# midnight a bill ends at belongs to the next one.
+
+
+@pytest.mark.parametrize(
+    ("end", "last_day"),
+    [
+        pytest.param("2026-03-09T23:00:00+00:00", date(2026, 3, 9), id="winter-utc"),
+        pytest.param("2026-08-12T22:00:00+00:00", date(2026, 8, 12), id="summer-utc"),
+        pytest.param("2026-03-10T00:00:00+01:00", date(2026, 3, 9), id="madrid-offset"),
+        pytest.param("2026-03-10T00:00:00", date(2026, 3, 9), id="no-offset"),
+        # Not midnight: the day the bill ends in is still being billed.
+        pytest.param("2026-03-09T22:59:59+00:00", date(2026, 3, 9), id="last-second"),
+        pytest.param("2026-03-10T11:00:00+00:00", date(2026, 3, 10), id="midday"),
+    ],
+)
+def test_end_is_the_last_day_billed(end, last_day):
+    invoice = _invoice_node(
+        "2026-03-12T21:15:00+00:00", "2026-02-08T23:00:00+00:00", end
+    )
+    result = parse_account_summary(_invoiced_account([invoice]))
+
+    assert result["last_invoice"]["end"] == last_day
+    # The start is the first day billed, midnight or not.
+    assert result["last_invoice"]["start"] == date(2026, 2, 9)
+
+
+def test_end_of_a_statement_follows_the_same_rule():
+    result = parse_account_summary(
+        _account(
+            start_at="2025-12-31T23:00:00+00:00", end_at="2026-01-31T23:00:00+00:00"
+        )
+    )
+
+    assert result["last_invoice"]["start"] == date(2026, 1, 1)
+    assert result["last_invoice"]["end"] == date(2026, 1, 31)
+
+
+def test_issue_date_at_midnight_is_not_moved():
+    invoice = _invoice_node(
+        "2026-03-11T23:00:00+00:00",
+        "2026-02-08T23:00:00+00:00",
+        "2026-03-09T23:00:00+00:00",
+    )
+    result = parse_account_summary(_invoiced_account([invoice]))
+
+    assert result["last_invoice"]["issued"] == date(2026, 3, 12)
+
+
+# --- Gas: a ledger of its own, with its own balance and invoices -----------------
+
+
+def _gas_ledger(balance=700, invoices=(FEBRUARY_INVOICE,)):
+    return {
+        "ledgerType": GAS_LEDGER,
+        "balance": balance,
+        "statements": {"edges": []},
+        "invoices": {"edges": list(invoices)},
+    }
+
+
+def test_gas_ledger_gives_a_gas_credit_and_a_last_gas_invoice():
+    account = _account()
+    account["ledgers"].append(_gas_ledger())
+
+    result = parse_account_summary(account)
+
+    assert result["gas_credit"] == 7.0
+    assert result["last_gas_invoice"] == {
+        "amount": 36.3,
+        "net": 30.0,
+        "tax": 6.3,
+        "gross": 36.3,
+        "issued": date(2026, 2, 11),
+        "start": date(2026, 1, 9),
+        "end": date(2026, 2, 8),
+    }
+    # The electricity ledger is read as before.
+    assert result["octopus_credit"] == 5.0
+    assert result["last_invoice"]["amount"] == 45.0
+    assert result["solar_wallet"] == 2.0
+
+
+def test_no_gas_ledger_means_no_gas_values():
+    result = parse_account_summary(_account())
+
+    assert "gas_credit" not in result
+    assert "last_gas_invoice" not in result
+
+
+def test_gas_ledger_without_invoices_has_an_empty_last_gas_invoice():
+    account = _account()
+    account["ledgers"].append(_gas_ledger(balance=None, invoices=()))
+
+    result = parse_account_summary(account)
+
+    assert result["gas_credit"] is None
+    assert result["last_gas_invoice"] == NO_INVOICE
+
+
+def test_account_with_only_a_gas_ledger_is_not_empty():
+    """Seen for real: an account whose invoices are all on its gas ledger."""
+    result = parse_account_summary({"ledgers": [_gas_ledger()]})
+
+    assert result == {
+        "octopus_credit": None,
+        "last_invoice": NO_INVOICE,
+        "gas_credit": 7.0,
+        "last_gas_invoice": {
+            "amount": 36.3,
+            "net": 30.0,
+            "tax": 6.3,
+            "gross": 36.3,
+            "issued": date(2026, 2, 11),
+            "start": date(2026, 1, 9),
+            "end": date(2026, 2, 8),
+        },
+    }
+
+
+def test_electricity_invoices_are_not_mixed_with_gas_invoices():
+    """Each ledger's last bill is its own, also when the other's is newer."""
+    account = _invoiced_account([FEBRUARY_INVOICE])
+    account["ledgers"].append(_gas_ledger(invoices=(MARCH_INVOICE,)))
+
+    result = parse_account_summary(account)
+
+    assert result["last_invoice"]["issued"] == date(2026, 2, 11)
+    assert result["last_gas_invoice"]["issued"] == date(2026, 3, 12)
 
 
 # --- An unknown amount is None, not 0 (issue 8, item 3) ----------------------
@@ -525,7 +662,6 @@ def test_missing_statement_gives_an_all_none_invoice(statements):
 def test_electricity_ledger_without_statements_key():
     account = {"ledgers": [{"ledgerType": ELECTRICITY_LEDGER, "balance": 300}]}
     assert parse_account_summary(account) == {
-        "solar_wallet": 0.0,
         "octopus_credit": 3.0,
         "last_invoice": NO_INVOICE,
     }
