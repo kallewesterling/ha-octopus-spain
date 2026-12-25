@@ -1,7 +1,8 @@
 """Transform Octopus (Kraken) raw account data into the integration's shape.
 
 octopy's ``AsyncKrakenGraphQLClient.account_summary()`` returns the raw GraphQL
-``account`` object (balance, ledgers, statements). The sensors expect a flatter,
+``account`` object (balance, ledgers and each ledger's latest invoices and
+statements). The sensors expect a flatter,
 Spain-specific shape — solar wallet, Octopus credit and the last invoice, all in
 euros — so the ledger parsing lives here (it used to live in the bundled client).
 """
@@ -21,6 +22,22 @@ ELECTRICITY_LEDGER = "SPAIN_ELECTRICITY_LEDGER"
 MADRID = ZoneInfo("Europe/Madrid")
 
 
+def _to_madrid(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp to Spanish time; ``None`` on missing/invalid.
+
+    A value without an offset is taken to be Spanish time already.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    if parsed.utcoffset() is None:
+        return parsed.replace(tzinfo=MADRID)
+    return parsed.astimezone(MADRID)
+
+
 def _to_date(value: Any) -> date | None:
     """Parse an ISO-8601 timestamp to a ``date``; ``None`` on missing/invalid.
 
@@ -29,15 +46,8 @@ def _to_date(value: Any) -> date | None:
     (``2025-12-31T23:00:00+00:00``) is 1 January, not 31 December. A value
     without an offset is taken as it is.
     """
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except (ValueError, TypeError):
-        return None
-    if parsed.utcoffset() is not None:
-        parsed = parsed.astimezone(MADRID)
-    return parsed.date()
+    parsed = _to_madrid(value)
+    return parsed.date() if parsed is not None else None
 
 
 def _to_euros(cents: Any) -> float | None:
@@ -50,6 +60,22 @@ def _to_euros(cents: Any) -> float | None:
         return None
 
 
+def _balance(ledger: dict[str, Any]) -> float | None:
+    """Return the balance of ``ledger`` in euros; ``None`` when it has none.
+
+    Read from ``balanceDetails.amountAsMinorUnits``, which replaces the
+    ``balance`` field Kraken has deprecated (removal on or after 2027-12-01).
+    ``balance`` is still the fallback: with real accounts the two were the
+    same number.
+    """
+    details = ledger.get("balanceDetails")
+    if isinstance(details, dict):
+        amount = _to_euros(details.get("amountAsMinorUnits"))
+        if amount is not None:
+            return amount
+    return _to_euros(ledger.get("balance"))
+
+
 def _find_ledger(ledgers: Any, ledger_type: str) -> dict[str, Any] | None:
     """Return the first ledger of ``ledger_type``, or ``None``."""
     if not isinstance(ledgers, list):
@@ -60,13 +86,64 @@ def _find_ledger(ledgers: Any, ledger_type: str) -> dict[str, Any] | None:
     return None
 
 
-def _latest_statement(ledger: dict[str, Any] | None) -> dict[str, Any]:
-    """Return the first statement node of ``ledger``, or ``{}`` if there is none."""
-    statements = ledger.get("statements") if ledger else None
-    edges = statements.get("edges") if isinstance(statements, dict) else None
-    edge = edges[0] if isinstance(edges, list) and edges else None
-    node = edge.get("node") if isinstance(edge, dict) else None
-    return node if isinstance(node, dict) else {}
+# A ledger is billed with invoices or with statements, and the two name their
+# fields differently: (list in the ledger, when issued, start and end of what
+# is billed). An invoice has no period of its own; its first and last charge
+# stand in for one.
+#
+# Seen with real accounts on 2026-12-25: the Spanish electricity ledgers hold
+# invoices and no statements; an invoice's charges run from one Spanish
+# midnight to another, sent in UTC; and its gross total is the amount invoiced
+# (``invoicedAmount`` is the same number with a minus sign).
+_BILL_FIELDS = (
+    ("invoices", "firstIssued", "earliestChargeAt", "latestChargeAt"),
+    ("statements", "firstIssuedAt", "startAt", "endAt"),
+)
+
+
+def _nodes(ledger: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """Return the nodes of the connection ``ledger[key]``, skipping odd entries."""
+    connection = ledger.get(key)
+    edges = connection.get("edges") if isinstance(connection, dict) else None
+    if not isinstance(edges, list):
+        return []
+    return [
+        edge["node"]
+        for edge in edges
+        if isinstance(edge, dict) and isinstance(edge.get("node"), dict)
+    ]
+
+
+def _latest_bill(ledger: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the most recently issued invoice or statement of ``ledger``.
+
+    The result has ``issued``, ``start`` and ``end`` (timestamps as the API
+    sent them) and ``charges`` (its ``totalCharges``), or is ``{}`` when the
+    ledger has no bill. The bill is chosen by its issue date and not by its
+    place in a list. One without a usable issue date is only returned when
+    there is no dated one; between equals the first wins, which is the newest
+    when the lists come newest first.
+    """
+    latest: dict[str, Any] = {}
+    latest_issued: datetime | None = None
+    if ledger is None:
+        return latest
+    for key, issued_key, start_key, end_key in _BILL_FIELDS:
+        for node in _nodes(ledger, key):
+            issued = _to_madrid(node.get(issued_key))
+            if latest and (
+                issued is None
+                or (latest_issued is not None and issued <= latest_issued)
+            ):
+                continue
+            latest_issued = issued
+            latest = {
+                "issued": node.get(issued_key),
+                "start": node.get(start_key),
+                "end": node.get(end_key),
+                "charges": node.get("totalCharges"),
+            }
+    return latest
 
 
 def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
@@ -80,14 +157,15 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
       account has no such ledger, ``None`` when the ledger has no balance.
     - ``octopus_credit``: balance of the electricity ledger; ``None`` when
       there is no electricity ledger or it has no balance.
-    - ``last_invoice``: the first statement on the electricity ledger, all
-      ``None`` without one: its totals ``net`` (before tax), ``tax`` and
-      ``gross`` (including tax), its dates ``issued``, ``start`` and ``end``,
-      and ``amount``, which is the net total.
+    - ``last_invoice``: the most recently issued invoice or statement on the
+      electricity ledger, all ``None`` without one: its totals ``net`` (before
+      tax), ``tax`` and ``gross`` (including tax), its dates ``issued``,
+      ``start`` and ``end``, and ``amount``, which is the gross total.
 
-    ``amount`` is what the last-invoice sensor shows. It has always been the
-    net total; whether the gross total is the amount on the invoice has not
-    been compared with a real invoice yet.
+    ``amount`` is what the last-invoice sensor shows: the amount that was
+    billed. ``start`` and ``end`` are the Spanish dates of the first and the
+    last instant billed; for an invoice whose charges end at midnight, ``end``
+    is therefore the day after the last day it covers.
 
     Money values are stored in cents by the API and converted to euros here.
     Null or missing fields never raise. A payload that is not a JSON object
@@ -106,24 +184,22 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
     if electricity is None and solar is None:
         return {}
 
-    invoice = _latest_statement(electricity)
-    charges = invoice.get("totalCharges")
+    bill = _latest_bill(electricity)
+    charges = bill.get("charges")
     if not isinstance(charges, dict):
         charges = {}
-    net = _to_euros(charges.get("netTotal"))
+    gross = _to_euros(charges.get("grossTotal"))
 
     return {
-        "solar_wallet": _to_euros(solar.get("balance")) if solar is not None else 0.0,
-        "octopus_credit": (
-            _to_euros(electricity.get("balance")) if electricity is not None else None
-        ),
+        "solar_wallet": _balance(solar) if solar is not None else 0.0,
+        "octopus_credit": _balance(electricity) if electricity is not None else None,
         "last_invoice": {
-            "amount": net,
-            "net": net,
+            "amount": gross,
+            "net": _to_euros(charges.get("netTotal")),
             "tax": _to_euros(charges.get("taxTotal")),
-            "gross": _to_euros(charges.get("grossTotal")),
-            "issued": _to_date(invoice.get("firstIssuedAt")),
-            "start": _to_date(invoice.get("startAt")),
-            "end": _to_date(invoice.get("endAt")),
+            "gross": gross,
+            "issued": _to_date(bill.get("issued")),
+            "start": _to_date(bill.get("start")),
+            "end": _to_date(bill.get("end")),
         },
     }

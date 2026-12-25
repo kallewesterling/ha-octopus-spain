@@ -27,7 +27,7 @@ NO_INVOICE = {
 def _account(
     elec_balance=500,
     solar_balance=200,
-    net_total=4500,
+    gross_total=4500,
     start_at="2026-01-01T00:00:00+01:00",
     end_at="2026-01-31T23:59:59+01:00",
     first_issued_at="2026-02-01T10:00:00+01:00",
@@ -50,7 +50,7 @@ def _account(
                                 "firstIssuedAt": first_issued_at,
                                 "startAt": start_at,
                                 "endAt": end_at,
-                                "totalCharges": {"netTotal": net_total},
+                                "totalCharges": {"grossTotal": gross_total},
                             }
                         }
                     ]
@@ -67,7 +67,7 @@ def _account(
 
 def test_returns_credit_and_invoice():
     result = parse_account_summary(
-        _account(elec_balance=500, solar_balance=200, net_total=4500)
+        _account(elec_balance=500, solar_balance=200, gross_total=4500)
     )
     assert result["octopus_credit"] == 5.0
     assert result["solar_wallet"] == 2.0
@@ -112,8 +112,8 @@ def test_account_without_known_ledgers_returns_empty(account):
     assert parse_account_summary(account) == {}
 
 
-def test_net_total_zero():
-    result = parse_account_summary(_account(net_total=0))
+def test_gross_total_zero():
+    result = parse_account_summary(_account(gross_total=0))
     assert result["last_invoice"]["amount"] == 0.0
 
 
@@ -204,11 +204,11 @@ def test_all_three_totals_are_kept_in_euros():
     assert invoice["gross"] == 56.78
 
 
-def test_amount_is_still_the_net_total():
-    """Until a real invoice has shown which total is the invoiced one."""
+def test_amount_is_the_gross_total():
+    """The amount that was billed: on real invoices it is what Octopus invoiced."""
     invoice = _invoice_with({"netTotal": 4500, "taxTotal": 1178, "grossTotal": 5678})
 
-    assert invoice["amount"] == 45.0
+    assert invoice["amount"] == 56.78
 
 
 def test_totals_the_api_did_not_send_are_none():
@@ -217,6 +217,8 @@ def test_totals_the_api_did_not_send_are_none():
     assert invoice["net"] == 45.0
     assert invoice["tax"] is None
     assert invoice["gross"] is None
+    # The net total does not stand in for the amount billed.
+    assert invoice["amount"] is None
 
 
 @pytest.mark.parametrize("total_charges", [None, {}, "n/a"])
@@ -226,10 +228,206 @@ def test_unusable_total_charges_gives_no_totals(total_charges):
     assert (invoice["net"], invoice["tax"], invoice["gross"]) == (None, None, None)
 
 
+# --- Balances: balanceDetails replaces the deprecated balance -----------------
+#
+# Kraken has deprecated ``balance`` in favour of
+# ``balanceDetails.amountAsMinorUnits``; octopy 0.3.0 asks for both. With real
+# accounts the two were the same number and the new one an integer. The values
+# differ here only to show which one is read.
+
+
+def _with_balance_details(electricity, solar):
+    account = _account(elec_balance=500, solar_balance=200)
+    account["ledgers"][0]["balanceDetails"] = electricity
+    account["ledgers"][1]["balanceDetails"] = solar
+    return parse_account_summary(account)
+
+
+def test_balances_are_read_from_balance_details():
+    result = _with_balance_details(
+        {"amountAsMinorUnits": 700}, {"amountAsMinorUnits": 300}
+    )
+
+    assert result["octopus_credit"] == 7.0
+    assert result["solar_wallet"] == 3.0
+
+
+def test_balance_details_as_a_string_of_digits_is_accepted():
+    """The schema types the field BigInt, which some servers send as a string."""
+    result = _with_balance_details(
+        {"amountAsMinorUnits": "700"}, {"amountAsMinorUnits": "-300"}
+    )
+
+    assert result["octopus_credit"] == 7.0
+    assert result["solar_wallet"] == -3.0
+
+
+def test_a_zero_in_balance_details_is_a_balance_of_zero():
+    result = _with_balance_details({"amountAsMinorUnits": 0}, {"amountAsMinorUnits": 0})
+
+    assert result["octopus_credit"] == 0.0
+    assert result["solar_wallet"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "details",
+    [None, {}, {"amountAsMinorUnits": None}, "n/a", {"amountAsMinorUnits": "n/a"}],
+)
+def test_unusable_balance_details_fall_back_to_balance(details):
+    result = _with_balance_details(details, details)
+
+    assert result["octopus_credit"] == 5.0
+    assert result["solar_wallet"] == 2.0
+
+
+def test_no_balance_at_all_is_none():
+    account = _account(elec_balance=None, solar_balance=None)
+    account["ledgers"][0]["balanceDetails"] = None
+
+    result = parse_account_summary(account)
+
+    assert result["octopus_credit"] is None
+    assert result["solar_wallet"] is None
+
+
+# --- Invoices: what Spanish ledgers are billed with ---------------------------
+#
+# A ledger has statements or invoices. On the real accounts looked at on
+# 2026-12-25 the electricity ledgers had invoices only. The invoices below have
+# the shape of those, with made-up values: timestamps in UTC, the charges
+# running from one Spanish midnight to another, invoicedAmount the gross total
+# with a minus sign.
+
+
+def _invoice_node(issued, start, end, gross=4840, invoice_id=1002):
+    net = round(gross / 1.21)
+    return {
+        "node": {
+            "id": invoice_id,
+            "firstIssued": issued,
+            "invoicedAmount": -gross,
+            "earliestChargeAt": start,
+            "latestChargeAt": end,
+            "totalCharges": {
+                "netTotal": net,
+                "taxTotal": gross - net,
+                "grossTotal": gross,
+            },
+        }
+    }
+
+
+MARCH_INVOICE = _invoice_node(
+    "2026-03-12T21:15:00.123456+00:00",
+    "2026-02-08T23:00:00+00:00",
+    "2026-03-09T23:00:00+00:00",
+)
+FEBRUARY_INVOICE = _invoice_node(
+    "2026-02-11T21:14:00.654321+00:00",
+    "2026-01-08T23:00:00+00:00",
+    "2026-02-08T23:00:00+00:00",
+    gross=3630,
+    invoice_id=1001,
+)
+
+
+def _invoiced_account(invoices, statements=()):
+    account = _account()
+    account["ledgers"][0]["statements"] = {"edges": list(statements)}
+    account["ledgers"][0]["invoices"] = {"edges": list(invoices)}
+    return account
+
+
+def test_last_invoice_is_read_from_the_invoices_of_a_ledger_without_statements():
+    result = parse_account_summary(_invoiced_account([MARCH_INVOICE]))
+
+    assert result["last_invoice"] == {
+        "amount": 48.4,
+        "net": 40.0,
+        "tax": 8.4,
+        "gross": 48.4,
+        # In Spanish time: issued at 22:15 on the 12th, and the charges run
+        # from midnight to midnight.
+        "issued": date(2026, 3, 12),
+        "start": date(2026, 2, 9),
+        "end": date(2026, 3, 10),
+    }
+    # The balances do not depend on where the bill comes from.
+    assert result["octopus_credit"] == 5.0
+    assert result["solar_wallet"] == 2.0
+
+
+@pytest.mark.parametrize(
+    "invoices",
+    [
+        pytest.param([MARCH_INVOICE, FEBRUARY_INVOICE], id="newest-first"),
+        pytest.param([FEBRUARY_INVOICE, MARCH_INVOICE], id="oldest-first"),
+    ],
+)
+def test_the_most_recently_issued_invoice_is_the_last_one(invoices):
+    """Chosen by its issue date, not by its place in the list."""
+    result = parse_account_summary(_invoiced_account(invoices))
+
+    assert result["last_invoice"]["issued"] == date(2026, 3, 12)
+    assert result["last_invoice"]["amount"] == 48.4
+
+
+def test_a_newer_invoice_wins_over_a_statement():
+    statement = _account()["ledgers"][0]["statements"]["edges"][0]  # issued 1 Feb
+    result = parse_account_summary(_invoiced_account([MARCH_INVOICE], [statement]))
+
+    assert result["last_invoice"]["issued"] == date(2026, 3, 12)
+    assert result["last_invoice"]["amount"] == 48.4
+
+
+def test_a_newer_statement_wins_over_an_invoice():
+    statement = _account(first_issued_at="2026-04-01T10:00:00+02:00")["ledgers"][0][
+        "statements"
+    ]["edges"][0]
+    result = parse_account_summary(_invoiced_account([MARCH_INVOICE], [statement]))
+
+    assert result["last_invoice"]["issued"] == date(2026, 4, 1)
+    assert result["last_invoice"]["amount"] == 45.0
+
+
+def test_an_invoice_without_an_issue_date_does_not_hide_a_dated_one():
+    undated = _invoice_node(
+        None, "2026-03-09T23:00:00+00:00", "2026-04-09T22:00:00+00:00", gross=9999
+    )
+    result = parse_account_summary(_invoiced_account([undated, MARCH_INVOICE]))
+
+    assert result["last_invoice"]["amount"] == 48.4
+
+
+def test_an_undated_invoice_is_used_when_it_is_the_only_bill():
+    undated = _invoice_node(
+        None, "2026-03-09T23:00:00+00:00", "2026-04-09T22:00:00+00:00", gross=9999
+    )
+    result = parse_account_summary(_invoiced_account([undated]))
+
+    assert result["last_invoice"]["amount"] == 99.99
+    assert result["last_invoice"]["issued"] is None
+    assert result["last_invoice"]["start"] == date(2026, 3, 10)
+
+
+@pytest.mark.parametrize(
+    "invoices", [None, {}, {"edges": None}, {"edges": []}, {"edges": [None, {}]}, "n/a"]
+)
+def test_unusable_invoices_leave_the_statement_in_place(invoices):
+    account = _account()
+    account["ledgers"][0]["invoices"] = invoices
+
+    assert parse_account_summary(account)["last_invoice"]["amount"] == 45.0
+
+
+def test_a_ledger_with_neither_kind_of_bill_has_no_invoice():
+    assert parse_account_summary(_invoiced_account([]))["last_invoice"] == NO_INVOICE
+
+
 # --- An unknown amount is None, not 0 (issue 8, item 3) ----------------------
 
 
-def test_net_total_missing():
+def test_gross_total_missing():
     account = _account()
     account["ledgers"][0]["statements"]["edges"][0]["node"]["totalCharges"] = {}
     result = parse_account_summary(account)
@@ -238,7 +436,7 @@ def test_net_total_missing():
     assert result["last_invoice"]["issued"] == date(2026, 2, 1)
 
 
-@pytest.mark.parametrize("total_charges", [None, {"netTotal": None}, "n/a"])
+@pytest.mark.parametrize("total_charges", [None, {"grossTotal": None}, "n/a"])
 def test_unusable_total_charges_is_none(total_charges):
     account = _account()
     account["ledgers"][0]["statements"]["edges"][0]["node"]["totalCharges"] = (

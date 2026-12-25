@@ -84,7 +84,7 @@ def _entry() -> MockConfigEntry:
     )
 
 
-def _summary(credit: int = 500, wallet: int = 200, net_total: int = 4500) -> dict:
+def _summary(credit: int = 500, wallet: int = 200, gross_total: int = 4500) -> dict:
     """A raw account summary with one invoice, for January 2026.
 
     Timestamps carry the Spanish winter offset and stay clear of midnight, so
@@ -103,9 +103,9 @@ def _summary(credit: int = 500, wallet: int = 200, net_total: int = 4500) -> dic
                                 "startAt": "2026-01-01T12:00:00+01:00",
                                 "endAt": "2026-01-28T12:00:00+01:00",
                                 "totalCharges": {
-                                    "netTotal": net_total,
+                                    "netTotal": gross_total - 1000,
                                     "taxTotal": 1000,
-                                    "grossTotal": net_total + 1000,
+                                    "grossTotal": gross_total,
                                 },
                             }
                         }
@@ -119,7 +119,7 @@ def _summary(credit: int = 500, wallet: int = 200, net_total: int = 4500) -> dic
 
 # The states for _summary() and for _summary(**_OTHER_SUMMARY).
 VALUES = {"solar_wallet": "2.0", "octopus_credit": "5.0", "last_invoice": "45.0"}
-_OTHER_SUMMARY = {"credit": 600, "wallet": 300, "net_total": 5000}
+_OTHER_SUMMARY = {"credit": 600, "wallet": 300, "gross_total": 5000}
 OTHER_VALUES = {"solar_wallet": "3.0", "octopus_credit": "6.0", "last_invoice": "50.0"}
 
 
@@ -364,6 +364,44 @@ async def test_entity_ids_of_a_new_install(hass: HomeAssistant) -> None:
 
 
 @uses_home_assistant
+async def test_last_invoice_is_read_from_the_ledgers_invoices(
+    hass: HomeAssistant,
+) -> None:
+    """A ledger billed with invoices has no statements: the sensor shows the invoice."""
+    summary = _summary()
+    electricity = summary["ledgers"][0]
+    electricity["statements"] = {"edges": []}
+    electricity["invoices"] = {
+        "edges": [
+            {
+                "node": {
+                    "id": 1002,
+                    "firstIssued": "2026-03-12T21:15:00.123456+00:00",
+                    "invoicedAmount": -4840,
+                    "earliestChargeAt": "2026-02-08T23:00:00+00:00",
+                    "latestChargeAt": "2026-03-09T23:00:00+00:00",
+                    "totalCharges": {
+                        "netTotal": 4000,
+                        "taxTotal": 840,
+                        "grossTotal": 4840,
+                    },
+                }
+            }
+        ]
+    }
+    async with _loaded(hass, _client({ACCOUNT: summary})):
+        state = _state(hass, "last_invoice", ACCOUNT)
+
+        assert state.state == "48.4"
+        assert state.attributes["Inicio"] == date(2026, 2, 9)
+        assert state.attributes["Fin"] == date(2026, 3, 10)
+        assert state.attributes["Emitida"] == date(2026, 3, 12)
+        assert state.attributes["Importe neto"] == 40.0
+        assert state.attributes["Impuestos"] == 8.4
+        assert state.attributes["Importe bruto"] == 48.4
+
+
+@uses_home_assistant
 async def test_money_sensors_show_the_coordinator_data(hass: HomeAssistant) -> None:
     """Wallet, credit and invoice come through, the invoice with its dates."""
     async with _loaded(hass, _client({ACCOUNT: _summary()})):
@@ -374,10 +412,11 @@ async def test_money_sensors_show_the_coordinator_data(hass: HomeAssistant) -> N
         assert attributes["Inicio"] == date(2026, 1, 1)
         assert attributes["Fin"] == date(2026, 1, 28)
         assert attributes["Emitida"] == date(2026, 2, 1)
-        # The three totals of the invoice, in euros. The state is the net one.
-        assert attributes["Importe neto"] == 45.0
+        # The three totals of the invoice, in euros. The state is the gross
+        # one: the amount that was billed.
+        assert attributes["Importe neto"] == 35.0
         assert attributes["Impuestos"] == 10.0
-        assert attributes["Importe bruto"] == 55.0
+        assert attributes["Importe bruto"] == 45.0
 
 
 @uses_home_assistant
