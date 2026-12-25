@@ -13,7 +13,15 @@ from custom_components.octopus_spain.lib.transform import parse_account_summary
 
 ELECTRICITY_LEDGER = "SPAIN_ELECTRICITY_LEDGER"
 SOLAR_LEDGER = "SOLAR_WALLET_LEDGER"
-NO_INVOICE = {"amount": None, "issued": None, "start": None, "end": None}
+NO_INVOICE = {
+    "amount": None,
+    "net": None,
+    "tax": None,
+    "gross": None,
+    "issued": None,
+    "start": None,
+    "end": None,
+}
 
 
 def _account(
@@ -176,6 +184,46 @@ def test_missing_electricity_ledger_keeps_solar_wallet():
         "octopus_credit": None,
         "last_invoice": NO_INVOICE,
     }
+
+
+# --- Net, tax and gross totals (issue 8, item 1) -----------------------------
+
+
+def _invoice_with(total_charges):
+    account = _account()
+    node = account["ledgers"][0]["statements"]["edges"][0]["node"]
+    node["totalCharges"] = total_charges
+    return parse_account_summary(account)["last_invoice"]
+
+
+def test_all_three_totals_are_kept_in_euros():
+    invoice = _invoice_with({"netTotal": 4500, "taxTotal": 1178, "grossTotal": 5678})
+
+    assert invoice["net"] == 45.0
+    assert invoice["tax"] == 11.78
+    assert invoice["gross"] == 56.78
+
+
+def test_amount_is_still_the_net_total():
+    """Until a real invoice has shown which total is the invoiced one."""
+    invoice = _invoice_with({"netTotal": 4500, "taxTotal": 1178, "grossTotal": 5678})
+
+    assert invoice["amount"] == 45.0
+
+
+def test_totals_the_api_did_not_send_are_none():
+    invoice = _invoice_with({"netTotal": 4500, "grossTotal": None})
+
+    assert invoice["net"] == 45.0
+    assert invoice["tax"] is None
+    assert invoice["gross"] is None
+
+
+@pytest.mark.parametrize("total_charges", [None, {}, "n/a"])
+def test_unusable_total_charges_gives_no_totals(total_charges):
+    invoice = _invoice_with(total_charges)
+
+    assert (invoice["net"], invoice["tax"], invoice["gross"]) == (None, None, None)
 
 
 # --- An unknown amount is None, not 0 (issue 8, item 3) ----------------------

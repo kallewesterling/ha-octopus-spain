@@ -18,7 +18,7 @@ from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN  # noqa: E402
 from homeassistant.core import HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
-from octopy.exceptions import OctopyException  # noqa: E402
+from octopy.exceptions import OctopyException, OctopyTimeout  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
@@ -42,11 +42,12 @@ IMPORTER_SETUP = (
 )
 COORDINATOR_LOGGER = "custom_components.octopus_spain.coordinator"
 
-# What the API can answer for an account that goes wrong: the two errors octopy
-# lets through, and a payload that is not the object the parser expects.
+# What the API can answer for an account that goes wrong: an error from
+# octopy, a timeout among them, and a payload that is not the object the
+# parser expects.
 FAILURES = [
     pytest.param(OctopyException("API down"), id="OctopyException"),
-    pytest.param(TimeoutError(), id="TimeoutError"),
+    pytest.param(OctopyTimeout("Timed out after 30.0s"), id="OctopyTimeout"),
     pytest.param(["not", "an", "account"], id="malformed-payload"),
 ]
 
@@ -269,8 +270,7 @@ async def test_failed_account_still_gets_fresh_consumption(
     "failure",
     [
         pytest.param(OctopyException("API down"), id="OctopyException"),
-        # Already the case before the fix: an unwrapped timeout failed the update.
-        pytest.param(TimeoutError(), id="TimeoutError"),
+        pytest.param(OctopyTimeout("Timed out after 30.0s"), id="OctopyTimeout"),
     ],
 )
 async def test_only_account_failing_fails_the_update_and_keeps_the_data(

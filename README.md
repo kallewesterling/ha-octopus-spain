@@ -92,11 +92,20 @@ El importe es, por ahora, el total que la API de Octopus da como neto, es decir,
 que lo que te han cobrado. Está pendiente de revisar en la
 [incidencia 8](https://github.com/kallewesterling/ha-octopus-spain/issues/8).
 
-El sensor tiene tres atributos, que son fechas en horario de España:
+El sensor tiene tres atributos que son fechas, en horario de España:
 
 - `Inicio`: inicio del periodo facturado.
 - `Fin`: fin del periodo facturado.
 - `Emitida`: fecha de emisión de la factura.
+
+Y tres con los totales de la factura, en euros:
+
+- `Importe neto`: total antes de impuestos. Es el mismo valor que el estado del sensor.
+- `Impuestos`: total de impuestos.
+- `Importe bruto`: total con impuestos.
+
+Si comparas `Importe bruto` con el total de una factura tuya, cuenta en la incidencia 8 si coinciden: es el dato que
+falta para decidir qué importe debe mostrar el sensor.
 
 Si la cuenta aún no tiene ninguna factura, el estado del sensor es desconocido (`unknown`) y los atributos no
 tienen valor.

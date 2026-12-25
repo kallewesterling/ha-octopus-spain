@@ -89,6 +89,10 @@ def _invoice_attributes(data: Mapping[str, Any]) -> Mapping[str, Any]:
         "Inicio": invoice.get("start"),
         "Fin": invoice.get("end"),
         "Emitida": invoice.get("issued"),
+        # In euros. The state is the net total (see parse_account_summary).
+        "Importe neto": invoice.get("net"),
+        "Impuestos": invoice.get("tax"),
+        "Importe bruto": invoice.get("gross"),
     }
 
 

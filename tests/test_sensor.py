@@ -102,7 +102,11 @@ def _summary(credit: int = 500, wallet: int = 200, net_total: int = 4500) -> dic
                                 "firstIssuedAt": "2026-02-01T10:00:00+01:00",
                                 "startAt": "2026-01-01T12:00:00+01:00",
                                 "endAt": "2026-01-28T12:00:00+01:00",
-                                "totalCharges": {"netTotal": net_total},
+                                "totalCharges": {
+                                    "netTotal": net_total,
+                                    "taxTotal": 1000,
+                                    "grossTotal": net_total + 1000,
+                                },
                             }
                         }
                     ]
@@ -370,6 +374,10 @@ async def test_money_sensors_show_the_coordinator_data(hass: HomeAssistant) -> N
         assert attributes["Inicio"] == date(2026, 1, 1)
         assert attributes["Fin"] == date(2026, 1, 28)
         assert attributes["Emitida"] == date(2026, 2, 1)
+        # The three totals of the invoice, in euros. The state is the net one.
+        assert attributes["Importe neto"] == 45.0
+        assert attributes["Impuestos"] == 10.0
+        assert attributes["Importe bruto"] == 55.0
 
 
 @uses_home_assistant

@@ -21,9 +21,14 @@ from homeassistant.const import STATE_UNAVAILABLE  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from octopy.exceptions import (  # noqa: E402
+    AuthenticationError,
     GraphQLError,
     HTTPException,
+    OctopusServerError,
     OctopyException,
+    OctopyTimeout,
+    TooManyRequests,
+    exception_for_response,
 )
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -31,7 +36,6 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
 
 from custom_components.octopus_spain.auth import (  # noqa: E402
     LoginFailure,
-    is_rate_limited,
     login_failure,
 )
 from custom_components.octopus_spain.const import (  # noqa: E402
@@ -42,8 +46,10 @@ from custom_components.octopus_spain.const import (  # noqa: E402
     DOMAIN,
 )
 from tests.kraken_responses import (  # noqa: E402
+    RATE_LIMITED,
     REFUSED_API_KEY,
     REFUSED_EMAIL_AND_PASSWORD,
+    TOKEN_NOT_ACCEPTED,
     octopy_error,
 )
 
@@ -57,7 +63,7 @@ IMPORTER_SETUP = (
 
 def _http_error(status: int, reason: str) -> HTTPException:
     """The error octopy raises for an HTTP status of 400 or above."""
-    return HTTPException(
+    return exception_for_response(
         SimpleNamespace(status_code=status, reason=reason, json=lambda: {})
     )
 
@@ -68,27 +74,26 @@ REFUSALS = [
     pytest.param(octopy_error(REFUSED_API_KEY), id="api-key"),
 ]
 
-# Failures that say nothing about the credentials, for any request. The last
-# one is how Octopus reports rate limiting, as a GraphQL error; its text has
-# not been seen and is a guess.
-CONNECTION_PROBLEMS = [
+# Failures that say nothing about the credentials or the token, at login and
+# for any other request. Rate limiting comes as a GraphQL error (see
+# tests/kraken_responses.py), and so do the last two, whose messages are made
+# up: without one of the codes octopy knows as a refusal, a GraphQL error is
+# not about the credentials, whatever its text says.
+OTHER_PROBLEMS = [
     pytest.param(
         OctopyException("Network error to https://example.invalid: down"),
         id="network-error",
     ),
-    pytest.param(TimeoutError(), id="timeout"),
+    pytest.param(
+        OctopyTimeout("Timed out after 30.0s calling https://example.invalid"),
+        id="timeout",
+    ),
     pytest.param(_http_error(429, "Too Many Requests"), id="http-429"),
     pytest.param(_http_error(503, "Service Unavailable"), id="http-503"),
     pytest.param(OctopyException("obtainKrakenToken returned no token"), id="no-token"),
-    pytest.param(GraphQLError("Too many requests."), id="rate-limited"),
-]
-
-# At login, a GraphQL error that is not the refusal seen above says nothing
-# about the credentials either. (For any other request it may be an expired
-# token, see the tests of _query below.) The message is made up.
-LOGIN_PROBLEMS = [
-    *CONNECTION_PROBLEMS,
+    pytest.param(octopy_error(RATE_LIMITED), id="rate-limited"),
     pytest.param(GraphQLError("Internal server error."), id="other-graphql-error"),
+    pytest.param(GraphQLError("Invalid data."), id="refusal-text-without-a-code"),
 ]
 
 
@@ -162,44 +167,37 @@ async def _loaded(hass: HomeAssistant):
 # --- The classification ------------------------------------------------------
 
 
-def test_refusal_reaches_the_integration_as_invalid_data() -> None:
-    """The text that is matched: all octopy passes on of either refusal."""
-    assert str(octopy_error(REFUSED_EMAIL_AND_PASSWORD)) == "Invalid data."
-    assert str(octopy_error(REFUSED_API_KEY)) == "Invalid data."
+def test_octopy_raises_its_own_classes_for_these_answers() -> None:
+    """What the tests below stand on: the class octopy gives each failure."""
+    for payload, code in (
+        (REFUSED_EMAIL_AND_PASSWORD, "KT-CT-1138"),
+        (REFUSED_API_KEY, "KT-CT-1139"),
+        (TOKEN_NOT_ACCEPTED, "KT-CT-1143"),
+    ):
+        error = octopy_error(payload)
+        assert isinstance(error, AuthenticationError)
+        assert error.codes == [code]
+
+    rate_limited = octopy_error(RATE_LIMITED)
+    assert not isinstance(rate_limited, AuthenticationError)
+    assert rate_limited.codes == ["KT-CT-1199"]
+
+    assert isinstance(_http_error(429, "Too Many Requests"), TooManyRequests)
+    assert isinstance(_http_error(503, "Service Unavailable"), OctopusServerError)
+    # A timeout is one of octopy's errors now, and still a TimeoutError.
+    assert issubclass(OctopyTimeout, OctopyException)
+    assert issubclass(OctopyTimeout, TimeoutError)
 
 
-@pytest.mark.parametrize(
-    "refusal",
-    [
-        *REFUSALS,
-        pytest.param(GraphQLError("INVALID DATA"), id="other-letter-case"),
-        # octopy joins the messages when an answer has several errors.
-        pytest.param(
-            GraphQLError("Invalid data.; Something else."), id="first-of-two-errors"
-        ),
-    ],
-)
+@pytest.mark.parametrize("refusal", REFUSALS)
 def test_refusal_is_invalid_auth(refusal: GraphQLError) -> None:
     assert login_failure(refusal) is LoginFailure.INVALID_AUTH
 
 
-@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
+@pytest.mark.parametrize("failure", OTHER_PROBLEMS)
 def test_anything_else_is_a_connection_problem(failure: Exception) -> None:
     """When in doubt it is not the credentials: retrying costs less than asking."""
     assert login_failure(failure) is LoginFailure.CANNOT_CONNECT
-
-
-def test_the_same_message_from_another_error_is_not_a_refusal() -> None:
-    """Only a GraphQL error is a refusal, whatever another error's text says."""
-    failure = OctopyException("Invalid data.")
-
-    assert login_failure(failure) is LoginFailure.CANNOT_CONNECT
-
-
-def test_rate_limiting_is_recognised_by_its_message() -> None:
-    assert is_rate_limited(GraphQLError("Too many requests."))
-    assert not is_rate_limited(octopy_error(REFUSED_API_KEY))
-    assert not is_rate_limited(OctopyException("Too many requests."))
 
 
 # --- Setup -------------------------------------------------------------------
@@ -227,7 +225,7 @@ async def test_refused_login_on_setup_asks_to_sign_in_again(
 
 
 @uses_custom_integrations
-@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
+@pytest.mark.parametrize("failure", OTHER_PROBLEMS)
 async def test_connection_problem_on_setup_is_retried(
     hass: HomeAssistant, failure: Exception
 ) -> None:
@@ -269,7 +267,7 @@ async def test_refused_login_on_refresh_asks_to_sign_in_again(
 
 
 @uses_custom_integrations
-@pytest.mark.parametrize("failure", LOGIN_PROBLEMS)
+@pytest.mark.parametrize("failure", OTHER_PROBLEMS)
 async def test_connection_problem_on_refresh_is_retried(
     hass: HomeAssistant, failure: Exception
 ) -> None:
@@ -298,15 +296,13 @@ async def test_connection_problem_on_refresh_is_retried(
 
 
 @uses_custom_integrations
-async def test_query_logs_in_again_once_after_a_graphql_error(
+async def test_query_logs_in_again_once_when_the_token_is_not_accepted(
     hass: HomeAssistant,
 ) -> None:
-    """A GraphQL error may be an expired token: log in again and ask once more."""
+    """An invalid or expired token: log in again and ask once more."""
     async with _loaded(hass) as (_, coordinator, login):
         login.reset_mock()
-        call = AsyncMock(
-            side_effect=[GraphQLError("Signature of the JWT has expired."), "answer"]
-        )
+        call = AsyncMock(side_effect=[octopy_error(TOKEN_NOT_ACCEPTED), "answer"])
 
         assert await coordinator._query(call) == "answer"
 
@@ -315,15 +311,15 @@ async def test_query_logs_in_again_once_after_a_graphql_error(
 
 
 @uses_custom_integrations
-async def test_query_gives_up_after_the_second_graphql_error(
+async def test_query_gives_up_when_the_new_token_is_not_accepted_either(
     hass: HomeAssistant,
 ) -> None:
     """The request is repeated once, not until it works."""
     async with _loaded(hass) as (_, coordinator, login):
         login.reset_mock()
-        call = AsyncMock(side_effect=GraphQLError("Unknown field."))
+        call = AsyncMock(side_effect=octopy_error(TOKEN_NOT_ACCEPTED))
 
-        with pytest.raises(GraphQLError):
+        with pytest.raises(AuthenticationError):
             await coordinator._query(call)
 
         assert call.await_count == 2
@@ -331,11 +327,15 @@ async def test_query_gives_up_after_the_second_graphql_error(
 
 
 @uses_custom_integrations
-@pytest.mark.parametrize("failure", CONNECTION_PROBLEMS)
-async def test_query_does_not_repeat_a_request_that_could_not_be_made(
+@pytest.mark.parametrize("failure", OTHER_PROBLEMS)
+async def test_query_does_not_repeat_a_request_for_any_other_failure(
     hass: HomeAssistant, failure: Exception
 ) -> None:
-    """HTTP 429 and 5xx, network errors and rate limiting: one request, no login."""
+    """HTTP and network errors, timeouts, rate limiting, other GraphQL errors.
+
+    None of them is about the token, so a new login would not help: one
+    request, no login.
+    """
     async with _loaded(hass) as (_, coordinator, login):
         login.reset_mock()
         call = AsyncMock(side_effect=failure)

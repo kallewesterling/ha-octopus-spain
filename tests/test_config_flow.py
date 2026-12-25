@@ -29,6 +29,8 @@ from octopy.exceptions import (  # noqa: E402
     GraphQLError,
     HTTPException,
     OctopyException,
+    OctopyTimeout,
+    exception_for_response,
 )
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -50,6 +52,7 @@ from custom_components.octopus_spain.const import (  # noqa: E402
     DOMAIN,
 )
 from tests.kraken_responses import (  # noqa: E402
+    RATE_LIMITED,
     REFUSED_API_KEY,
     REFUSED_EMAIL_AND_PASSWORD,
     octopy_error,
@@ -124,9 +127,14 @@ def _rejected_login() -> AsyncMock:
 
 def _http_error(status: int, reason: str) -> HTTPException:
     """The error octopy raises for an HTTP status of 400 or above."""
-    return HTTPException(
+    return exception_for_response(
         SimpleNamespace(status_code=status, reason=reason, json=lambda: {})
     )
+
+
+def _timeout() -> OctopyTimeout:
+    """The error octopy raises when a request runs into its timeout."""
+    return OctopyTimeout("Timed out after 30.0s calling https://example.invalid")
 
 
 @contextmanager
@@ -421,23 +429,26 @@ async def test_user_flow_does_not_send_a_rejected_secret_back(
             "cannot_connect",
             id="network-error",
         ),
-        pytest.param(TimeoutError(), "cannot_connect", id="timeout"),
+        pytest.param(_timeout(), "cannot_connect", id="timeout"),
         pytest.param(
             _http_error(429, "Too Many Requests"), "cannot_connect", id="http-429"
         ),
         pytest.param(
             _http_error(503, "Service Unavailable"), "cannot_connect", id="http-503"
         ),
-        # A GraphQL error that is not the refusal seen from Octopus says
-        # nothing about the credentials. Both messages are guesses: the first
-        # at how Octopus words rate limiting, the second is made up.
-        pytest.param(
-            GraphQLError("Too many requests."), "cannot_connect", id="rate-limited"
-        ),
+        # A GraphQL error without one of the codes octopy knows as a refusal
+        # says nothing about the credentials, whatever its text: rate limiting
+        # (see tests/kraken_responses.py), and two with made-up messages.
+        pytest.param(octopy_error(RATE_LIMITED), "cannot_connect", id="rate-limited"),
         pytest.param(
             GraphQLError("Internal server error."),
             "cannot_connect",
             id="other-graphql-error",
+        ),
+        pytest.param(
+            GraphQLError("Invalid data."),
+            "cannot_connect",
+            id="refusal-text-without-a-code",
         ),
         pytest.param(RuntimeError("boom"), "unknown", id="unexpected"),
     ],
@@ -492,7 +503,7 @@ async def test_user_flow_tells_failures_apart(
     [
         # The login worked, so this is not about the credentials.
         pytest.param(GraphQLError("Unknown field."), "cannot_connect", id="graphql"),
-        pytest.param(TimeoutError(), "cannot_connect", id="timeout"),
+        pytest.param(_timeout(), "cannot_connect", id="timeout"),
         pytest.param(
             _http_error(503, "Service Unavailable"), "cannot_connect", id="http-503"
         ),
@@ -840,7 +851,7 @@ async def test_reauth_reports_a_connection_problem(hass: HomeAssistant) -> None:
     entry.add_to_hass(hass)
 
     result = await entry.start_reauth_flow(hass)
-    with patch(LOGIN, AsyncMock(side_effect=TimeoutError())):
+    with patch(LOGIN, AsyncMock(side_effect=_timeout())):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], NEW_INPUT["apikey"]
         )
