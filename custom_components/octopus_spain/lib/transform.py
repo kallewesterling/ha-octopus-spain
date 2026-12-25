@@ -9,12 +9,13 @@ euros — so the ledger parsing lives here (it used to live in the bundled clien
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 SOLAR_WALLET_LEDGER = "SOLAR_WALLET_LEDGER"
 ELECTRICITY_LEDGER = "SPAIN_ELECTRICITY_LEDGER"
+GAS_LEDGER = "SPAIN_GAS_LEDGER"
 
 # Invoice periods are Spanish calendar days. Built at import time on purpose:
 # loading a time zone reads a file, and this module is imported outside Home
@@ -48,6 +49,23 @@ def _to_date(value: Any) -> date | None:
     """
     parsed = _to_madrid(value)
     return parsed.date() if parsed is not None else None
+
+
+def _to_last_date(value: Any) -> date | None:
+    """Parse the end of a bill to the last ``date`` it covers.
+
+    A bill runs up to its end, not through it: on the real invoices seen, the
+    charges end at a Spanish midnight and the next invoice starts at that same
+    instant. So an end at midnight is the day before; any other end is still
+    inside the day it names.
+    """
+    parsed = _to_madrid(value)
+    if parsed is None:
+        return None
+    at_midnight = not (
+        parsed.hour or parsed.minute or parsed.second or parsed.microsecond
+    )
+    return (parsed - timedelta(days=1)).date() if at_midnight else parsed.date()
 
 
 def _to_euros(cents: Any) -> float | None:
@@ -146,26 +164,48 @@ def _latest_bill(ledger: dict[str, Any] | None) -> dict[str, Any]:
     return latest
 
 
+def _last_bill(ledger: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the sensor data of the latest bill on ``ledger``.
+
+    Every key is present, and ``None`` when the ledger has no bill or the API
+    did not supply the value: the totals ``net`` (before tax), ``tax`` and
+    ``gross`` (including tax) in euros, the dates ``issued``, ``start`` (first
+    day billed) and ``end`` (last day billed), and ``amount``, which is the
+    gross total: the amount that was billed, and what the sensor shows.
+    """
+    bill = _latest_bill(ledger)
+    charges = bill.get("charges")
+    if not isinstance(charges, dict):
+        charges = {}
+    gross = _to_euros(charges.get("grossTotal"))
+    return {
+        "amount": gross,
+        "net": _to_euros(charges.get("netTotal")),
+        "tax": _to_euros(charges.get("taxTotal")),
+        "gross": gross,
+        "issued": _to_date(bill.get("issued")),
+        "start": _to_date(bill.get("start")),
+        "end": _to_last_date(bill.get("end")),
+    }
+
+
 def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
     """Flatten a raw Kraken ``account`` object to the sensor data shape.
 
-    Returns ``{}`` when the account has neither an electricity ledger nor a
-    solar wallet ledger (nothing to show). Otherwise every key is present and
-    each value is ``None`` when the API did not supply it:
+    Returns ``{}`` when the account has none of the ledgers the sensors are
+    built from: electricity, gas and solar wallet. Otherwise:
 
-    - ``solar_wallet``: balance of the solar wallet ledger; ``0.0`` when the
-      account has no such ledger, ``None`` when the ledger has no balance.
     - ``octopus_credit``: balance of the electricity ledger; ``None`` when
       there is no electricity ledger or it has no balance.
     - ``last_invoice``: the most recently issued invoice or statement on the
-      electricity ledger, all ``None`` without one: its totals ``net`` (before
-      tax), ``tax`` and ``gross`` (including tax), its dates ``issued``,
-      ``start`` and ``end``, and ``amount``, which is the gross total.
+      electricity ledger (see ``_last_bill``); all ``None`` without one.
+    - ``solar_wallet``: balance of the solar wallet ledger, ``None`` when the
+      ledger has no balance. Only present when the account has that ledger.
+    - ``gas_credit`` and ``last_gas_invoice``: the same two values for the gas
+      ledger. Only present when the account has that ledger.
 
-    ``amount`` is what the last-invoice sensor shows: the amount that was
-    billed. ``start`` and ``end`` are the Spanish dates of the first and the
-    last instant billed; for an invoice whose charges end at midnight, ``end``
-    is therefore the day after the last day it covers.
+    A key that is only present with its ledger is how the sensors tell "this
+    account has no such ledger" from "the ledger has no value".
 
     Money values are stored in cents by the API and converted to euros here.
     Null or missing fields never raise. A payload that is not a JSON object
@@ -180,26 +220,18 @@ def parse_account_summary(account: dict[str, Any]) -> dict[str, Any]:
 
     ledgers = account.get("ledgers")
     electricity = _find_ledger(ledgers, ELECTRICITY_LEDGER)
+    gas = _find_ledger(ledgers, GAS_LEDGER)
     solar = _find_ledger(ledgers, SOLAR_WALLET_LEDGER)
-    if electricity is None and solar is None:
+    if electricity is None and gas is None and solar is None:
         return {}
 
-    bill = _latest_bill(electricity)
-    charges = bill.get("charges")
-    if not isinstance(charges, dict):
-        charges = {}
-    gross = _to_euros(charges.get("grossTotal"))
-
-    return {
-        "solar_wallet": _balance(solar) if solar is not None else 0.0,
+    summary: dict[str, Any] = {
         "octopus_credit": _balance(electricity) if electricity is not None else None,
-        "last_invoice": {
-            "amount": gross,
-            "net": _to_euros(charges.get("netTotal")),
-            "tax": _to_euros(charges.get("taxTotal")),
-            "gross": gross,
-            "issued": _to_date(bill.get("issued")),
-            "start": _to_date(bill.get("start")),
-            "end": _to_date(bill.get("end")),
-        },
+        "last_invoice": _last_bill(electricity),
     }
+    if solar is not None:
+        summary["solar_wallet"] = _balance(solar)
+    if gas is not None:
+        summary["gas_credit"] = _balance(gas)
+        summary["last_gas_invoice"] = _last_bill(gas)
+    return summary

@@ -10,6 +10,12 @@
       "last_invoice": {
         "name": "Última factura"
       },
+      "gas_credit": {
+        "name": "Crédito de gas"
+      },
+      "last_gas_invoice": {
+        "name": "Última factura de gas"
+      },
       "hourly_consumption": {
         "name": "Último consumo horario"
       }

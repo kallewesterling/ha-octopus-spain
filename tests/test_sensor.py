@@ -22,6 +22,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN  # noqa: E402
 from homeassistant.core import HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from octopy.exceptions import OctopyException  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
 )
@@ -283,6 +284,218 @@ async def test_entities_of_an_existing_install_keep_their_entity_ids(
         assert hass.states.get("sensor.octopus_credit").name == "Mi crédito"
 
 
+# --- Sensors that depend on a ledger ------------------------------------------
+#
+# Solar Wallet needs a solar wallet ledger, and the two gas sensors a gas
+# ledger. An account without the ledger does not get the sensor.
+
+BASE_IDS = {
+    "octopus_credit_A-11111111",
+    "last_invoice_A-11111111",
+    "hourly_consumption_A-11111111",
+}
+SOLAR_IDS = {"solar_wallet_A-11111111"}
+GAS_IDS = {"gas_credit_A-11111111", "last_gas_invoice_A-11111111"}
+GAS_NAMES = {
+    "en": {"gas_credit": "Gas credit", "last_gas_invoice": "Last gas invoice"},
+    "es": {"gas_credit": "Crédito de gas", "last_gas_invoice": "Última factura de gas"},
+}
+
+
+def _without_solar() -> dict:
+    """A summary whose account has no solar wallet ledger."""
+    summary = _summary()
+    del summary["ledgers"][1]
+    return summary
+
+
+def _with_gas(summary: dict | None = None) -> dict:
+    """A summary with a gas ledger: 7 € of credit and one invoice of 36,30 €."""
+    summary = _summary() if summary is None else summary
+    summary["ledgers"].append(
+        {
+            "ledgerType": "SPAIN_GAS_LEDGER",
+            "balance": 700,
+            "statements": {"edges": []},
+            "invoices": {
+                "edges": [
+                    {
+                        "node": {
+                            "id": 2001,
+                            "firstIssued": "2026-02-11T21:14:00.654321+00:00",
+                            "invoicedAmount": -3630,
+                            "earliestChargeAt": "2025-12-09T23:00:00+00:00",
+                            "latestChargeAt": "2026-02-08T23:00:00+00:00",
+                            "totalCharges": {
+                                "netTotal": 3000,
+                                "taxTotal": 630,
+                                "grossTotal": 3630,
+                            },
+                        }
+                    }
+                ]
+            },
+        }
+    )
+    return summary
+
+
+@uses_home_assistant
+async def test_account_with_a_gas_ledger_gets_gas_sensors(hass: HomeAssistant) -> None:
+    async with _loaded(hass, _client({ACCOUNT: _with_gas()})) as entry:
+        assert _unique_ids(hass, entry) == BASE_IDS | SOLAR_IDS | GAS_IDS
+        device = _device(hass, entry, ACCOUNT)
+        for key in ("gas_credit", "last_gas_invoice"):
+            assert _registered(hass, key, ACCOUNT).device_id == device.id
+
+        credit = _state(hass, "gas_credit", ACCOUNT)
+        assert credit.state == "7.0"
+        assert credit.attributes["device_class"] == "monetary"
+        assert credit.attributes["state_class"] == "total"
+        assert credit.attributes["unit_of_measurement"] == "€"
+
+        invoice = _state(hass, "last_gas_invoice", ACCOUNT)
+        assert invoice.state == "36.3"
+        assert "device_class" not in invoice.attributes
+        assert invoice.attributes["state_class"] == "measurement"
+        assert invoice.attributes["unit_of_measurement"] == "€"
+        assert invoice.attributes["Inicio"] == date(2025, 12, 10)
+        assert invoice.attributes["Fin"] == date(2026, 2, 8)
+        assert invoice.attributes["Emitida"] == date(2026, 2, 11)
+        assert invoice.attributes["Importe neto"] == 30.0
+        assert invoice.attributes["Impuestos"] == 6.3
+        assert invoice.attributes["Importe bruto"] == 36.3
+
+        # The electricity sensors are not affected by the gas ledger.
+        assert _values(hass, ACCOUNT) == VALUES
+
+
+@uses_home_assistant
+@pytest.mark.parametrize("language", ["en", "es"])
+async def test_gas_sensor_names_come_from_the_translation_files(
+    hass: HomeAssistant, language: str
+) -> None:
+    hass.config.language = language
+    async with _loaded(hass, _client({ACCOUNT: _with_gas()})):
+        for key, name in GAS_NAMES[language].items():
+            assert _registered(hass, key, ACCOUNT).original_name == name
+            assert _state(hass, key, ACCOUNT).name == f"Octopus Energy {ACCOUNT} {name}"
+
+
+@uses_home_assistant
+async def test_account_without_solar_or_gas_ledger_has_no_such_sensors(
+    hass: HomeAssistant,
+) -> None:
+    async with _loaded(hass, _client({ACCOUNT: _without_solar()})) as entry:
+        assert _unique_ids(hass, entry) == BASE_IDS
+        assert len(hass.states.async_entity_ids("sensor")) == 3
+
+
+@uses_home_assistant
+async def test_sensors_of_a_ledger_that_appears_later_are_added(
+    hass: HomeAssistant,
+) -> None:
+    responses = {ACCOUNT: _without_solar()}
+    async with _loaded(hass, _client(responses)) as entry:
+        assert _unique_ids(hass, entry) == BASE_IDS
+
+        responses[ACCOUNT] = _with_gas()
+        await _refresh(hass, entry)
+
+        assert _unique_ids(hass, entry) == BASE_IDS | SOLAR_IDS | GAS_IDS
+        assert _state(hass, "solar_wallet", ACCOUNT).state == "2.0"
+        assert _state(hass, "gas_credit", ACCOUNT).state == "7.0"
+
+
+@uses_home_assistant
+async def test_sensors_of_a_ledger_that_is_gone_are_removed(
+    hass: HomeAssistant,
+) -> None:
+    responses = {ACCOUNT: _with_gas()}
+    async with _loaded(hass, _client(responses)) as entry:
+        gone = [
+            _registered(hass, key, ACCOUNT).entity_id
+            for key in ("solar_wallet", "gas_credit", "last_gas_invoice")
+        ]
+
+        responses[ACCOUNT] = _without_solar()
+        await _refresh(hass, entry)
+
+        assert _unique_ids(hass, entry) == BASE_IDS
+        assert [hass.states.get(entity_id) for entity_id in gone] == [None] * 3
+
+        # And back again: the sensors return with the ledgers.
+        responses[ACCOUNT] = _with_gas()
+        await _refresh(hass, entry)
+
+        assert _unique_ids(hass, entry) == BASE_IDS | SOLAR_IDS | GAS_IDS
+        assert _state(hass, "solar_wallet", ACCOUNT).state == "2.0"
+
+
+@uses_home_assistant
+async def test_solar_wallet_left_by_an_older_release_is_removed(
+    hass: HomeAssistant,
+) -> None:
+    """Older releases gave every account a Solar Wallet sensor that read 0."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"solar_wallet_{ACCOUNT}",
+        config_entry=entry,
+        suggested_object_id="solar_wallet",
+    )
+    assert registry.async_get("sensor.solar_wallet") is not None
+
+    async with _loaded(hass, _client({ACCOUNT: _without_solar()}), entry):
+        assert registry.async_get("sensor.solar_wallet") is None
+        assert _unique_ids(hass, entry) == BASE_IDS
+
+
+@uses_home_assistant
+async def test_ledger_sensors_are_kept_while_the_accounts_summary_fails(
+    hass: HomeAssistant,
+) -> None:
+    """A failed request says nothing about which ledgers the account has."""
+    responses = {ACCOUNT: _with_gas(), OTHER: _summary()}
+    async with _loaded(hass, _client(responses)) as entry:
+        responses[ACCOUNT] = OctopyException("API down")
+        await _refresh(hass, entry)
+
+        assert entry.runtime_data.coordinator.last_update_success is True
+        assert _unique_ids(hass, entry) >= BASE_IDS | SOLAR_IDS | GAS_IDS
+        assert _state(hass, "solar_wallet", ACCOUNT).state == "2.0"
+        assert _state(hass, "gas_credit", ACCOUNT).state == "7.0"
+
+
+@uses_home_assistant
+async def test_registered_ledger_sensor_is_kept_when_the_first_summary_fails(
+    hass: HomeAssistant,
+) -> None:
+    """Nothing is removed before the account's ledgers have been seen once."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"solar_wallet_{ACCOUNT}",
+        config_entry=entry,
+        suggested_object_id="solar_wallet",
+    )
+    responses = {ACCOUNT: OctopyException("API down"), OTHER: _summary()}
+
+    async with _loaded(hass, _client(responses), entry):
+        assert registry.async_get("sensor.solar_wallet") is not None
+
+        responses[ACCOUNT] = _summary()
+        await _refresh(hass, entry)
+
+        assert hass.states.get("sensor.solar_wallet").state == "2.0"
+
+
 # --- Devices -----------------------------------------------------------------
 
 
@@ -394,7 +607,7 @@ async def test_last_invoice_is_read_from_the_ledgers_invoices(
 
         assert state.state == "48.4"
         assert state.attributes["Inicio"] == date(2026, 2, 9)
-        assert state.attributes["Fin"] == date(2026, 3, 10)
+        assert state.attributes["Fin"] == date(2026, 3, 9)
         assert state.attributes["Emitida"] == date(2026, 3, 12)
         assert state.attributes["Importe neto"] == 40.0
         assert state.attributes["Impuestos"] == 8.4
@@ -624,11 +837,13 @@ def _sensor_names(language: str) -> dict:
 
 @pytest.mark.parametrize("language", ["en", "es"])
 def test_translation_file_names_every_sensor(language: str) -> None:
-    """Each file has exactly one name for each of the four sensors."""
+    """Each file has exactly one name for each sensor, the gas ones included."""
+    names = NAMES[language] | GAS_NAMES[language]
     assert _sensor_names(language) == {
-        key: {"name": name} for key, name in NAMES[language].items()
+        key: {"name": name} for key, name in names.items()
     }
 
 
 def test_both_languages_name_the_same_sensors() -> None:
-    assert set(_sensor_names("en")) == set(_sensor_names("es")) == set(KEYS)
+    every_key = {*KEYS, *GAS_NAMES["en"]}
+    assert set(_sensor_names("en")) == set(_sensor_names("es")) == every_key

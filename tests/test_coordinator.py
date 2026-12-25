@@ -352,11 +352,21 @@ async def test_every_account_failing_fails_the_update(hass: HomeAssistant) -> No
 async def test_account_failing_on_first_update_still_gets_entities(
     hass: HomeAssistant, failure
 ) -> None:
-    """An account with no data yet still gets its sensors, which fill in later."""
+    """An account with no data yet still gets its sensors, which fill in later.
+
+    All but Solar Wallet: whether the account has that ledger is not known
+    until its summary has been read once.
+    """
     responses = {ACCOUNT: failure, OTHER: _summary()}
     async with _loaded(hass, _client(responses)) as coordinator:
-        assert len(hass.states.async_entity_ids("sensor")) == 8
-        assert _values(hass, ACCOUNT) == dict.fromkeys(FIRST, STATE_UNKNOWN)
+        assert len(hass.states.async_entity_ids("sensor")) == 7
+        registry = er.async_get(hass)
+        assert (
+            registry.async_get_entity_id("sensor", DOMAIN, f"solar_wallet_{ACCOUNT}")
+            is None
+        )
+        for key in ("octopus_credit", "last_invoice"):
+            assert _state(hass, key, ACCOUNT).state == STATE_UNKNOWN
         assert _values(hass, OTHER) == FIRST
 
         responses[ACCOUNT] = _summary()

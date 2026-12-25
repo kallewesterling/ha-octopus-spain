@@ -10,6 +10,12 @@
       "last_invoice": {
         "name": "Last invoice"
       },
+      "gas_credit": {
+        "name": "Gas credit"
+      },
+      "last_gas_invoice": {
+        "name": "Last gas invoice"
+      },
       "hourly_consumption": {
         "name": "Latest hourly consumption"
       }
