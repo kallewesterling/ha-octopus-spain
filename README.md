@@ -1,7 +1,8 @@
 # Octopus Spain para Home Assistant
 
 Integración personalizada de Home Assistant para clientes de [Octopus Energy España](https://octopusenergy.es/).
-Lee de tu cuenta el saldo del Solar Wallet, el crédito Octopus, la última factura y el consumo eléctrico por horas.
+Lee de tu cuenta el crédito Octopus, la última factura de electricidad y de gas, el saldo del Solar Wallet y el
+consumo eléctrico por horas.
 También importa ese consumo en las estadísticas de Home Assistant, para que puedas usarlo en el panel de Energía.
 
 Es una bifurcación (fork) de [ha-octopus-spain](https://github.com/MiguelAngelLV/ha-octopus-spain), de
@@ -29,7 +30,8 @@ También puedes hacerlo a mano:
 
 1. En HACS, abre el menú de los tres puntos y entra en los repositorios personalizados.
 2. Pega la URL `https://github.com/kallewesterling/ha-octopus-spain`, elige el tipo _Integración_ y añádelo.
-3. Busca «Octopus Spain» en HACS y descárgala.
+3. Busca «Octopus Spain (octopy)» en HACS y descárgala. El nombre lleva «(octopy)» para distinguirla de la
+   integración original, que en HACS se llama «Octopus Spain».
 4. Reinicia Home Assistant.
 
 ### Manual
@@ -71,17 +73,30 @@ configurada.
 ## Entidades
 
 Cada cuenta de Octopus aparece como un dispositivo llamado «Octopus Energy» seguido del número de cuenta, por ejemplo
-«Octopus Energy A-12345678». Cada dispositivo tiene cuatro sensores. Sus nombres se muestran en español o en inglés,
-según el idioma de Home Assistant.
+«Octopus Energy A-12345678». Los nombres de sus sensores se muestran en español o en inglés, según el idioma de
+Home Assistant.
+
+Todas las cuentas tienen estos tres sensores:
 
 | Sensor | Unidad | Qué indica |
 | --- | --- | --- |
-| Solar Wallet | € | Saldo del Solar Wallet de la cuenta. Es 0 si la cuenta no tiene Solar Wallet. |
 | Crédito Octopus | € | Saldo de electricidad de la cuenta en Octopus. |
 | Última factura | € | Importe de la última factura de electricidad. Lee la nota de más abajo. |
 | Último consumo horario | kWh | Consumo de una sola hora: la más reciente de la que Octopus ha dado datos. |
 
-Los cuatro sensores se actualizan a la vez: al cargar la integración y, después, cada dos horas.
+Estos otros solo se crean si la cuenta tiene lo que muestran:
+
+| Sensor | Unidad | Solo si la cuenta tiene | Qué indica |
+| --- | --- | --- | --- |
+| Solar Wallet | € | Solar Wallet | Saldo del Solar Wallet de la cuenta. |
+| Crédito de gas | € | gas | Saldo de gas de la cuenta en Octopus. |
+| Última factura de gas | € | gas | Importe de la última factura de gas. Tiene los mismos atributos que «Última factura». |
+
+Si la cuenta pasa a tener gas o Solar Wallet, sus sensores se crean solos en la siguiente actualización. Si deja de
+tenerlos, la integración borra esos sensores. Hasta la versión 0.5.1 todas las cuentas tenían un sensor Solar Wallet,
+que valía 0 si la cuenta no tenía Solar Wallet: al actualizar, ese sensor se borra en las cuentas que no lo tienen.
+
+Todos los sensores se actualizan a la vez: al cargar la integración y, después, cada dos horas.
 
 Si tu inicio de sesión pasa a tener acceso a una cuenta nueva, sus sensores se crean solos en la siguiente
 actualización.
@@ -93,8 +108,7 @@ El estado es el importe total de la última factura de electricidad, con impuest
 El sensor tiene tres atributos que son fechas, en horario de España:
 
 - `Inicio`: primer día facturado.
-- `Fin`: fin del periodo facturado. Si los cargos de la factura acaban a medianoche, es el día siguiente al último
-  día facturado.
+- `Fin`: último día facturado. Hasta la versión 0.5.1 era el día siguiente.
 - `Emitida`: fecha de emisión de la factura.
 
 Y tres con los totales de la factura, en euros:
@@ -104,7 +118,7 @@ Y tres con los totales de la factura, en euros:
 - `Importe bruto`: total con impuestos. Es el mismo valor que el estado del sensor.
 
 Hasta la versión 0.4.0 el sensor leía un tipo de documento que las cuentas españolas no usan, y se quedaba en
-desconocido (`unknown`). Las facturas de gas todavía no se muestran.
+desconocido (`unknown`). Las facturas de gas tienen su propio sensor, «Última factura de gas».
 
 Si la cuenta aún no tiene ninguna factura, el estado del sensor es desconocido (`unknown`) y los atributos no
 tienen valor.
